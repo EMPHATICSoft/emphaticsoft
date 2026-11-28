@@ -1296,6 +1296,7 @@ namespace rawdata {
 								fragB = fFragId[jfrag];
 
 							uint64_t best = 100;
+							auto closest = punchCards[jfrag].end(); // closest entry within 100 ns so far
 							for(auto jt = punchCards[jfrag].begin(); jt != punchCards[jfrag].end(); ++jt) {
 								auto iB = *jt; // index of time stamp to be checked
 								int64_t tsB;
@@ -1310,12 +1311,16 @@ namespace rawdata {
 								// Adjust this resolution as needed
 								if(std::llabs(tsA - tsB) <= best) { // FOUND YOU
 									best = std::llabs(tsA - tsB);
-								} else if(best < 100) {
-									event.push_back(std::make_pair(fragB, iB-1));
-									// Remove element from punch card to indicate this event has been handled
-									punchCards[jfrag].erase(--jt);
-									break;
-								}
+									closest = jt;
+								} else if(closest != punchCards[jfrag].end())
+									break; // moving away from the closest entry
+							}
+							// Attach the closest entry itself (its own index: earlier events may have erased its neighbours, so it need not be iB-1),
+							// also when it is the last entry of the punch card
+							if(closest != punchCards[jfrag].end()) {
+								event.push_back(std::make_pair(fragB, *closest));
+								// Remove element from punch card to indicate this event has been handled
+								punchCards[jfrag].erase(closest);
 							}
 						}
 						// After checking all other fragID's, push this event on the stack
