@@ -112,6 +112,11 @@ namespace rawdata {
     fMinMatchFraction = ps.get<double>("minMatchFraction",0.2); // a board (or the SSDs) with fewer matched events after calibration is left out of the events
     fGlobalSyncFallback = ps.get<bool>("globalSyncFallback",true); // seed failed: try the whole-stream histogram (globalSync in TimeSync.h)
     fMatchOnLine = ps.get<bool>("matchOnLine",true); // a seeded / fitted board is paired directly on its line, not by the windowed cross-correlation
+    // centring check (flag only): [SSD, CAEN/TRB3] limits in ns for the residual peak's distance from the line; [] = off
+    auto centring = ps.get<std::vector<double> >("centringCheckLimits",{150,25});
+    fCentringCheck = centring.size() == 2;
+    if(!centring.empty() && !fCentringCheck) throw cet::exception("RawDataUnpacker") << "centringCheckLimits must be [] or [SSD, board]";
+    fCentringLimitSSD = fCentringCheck ? centring[0] : 0; fCentringLimitBoard = fCentringCheck ? centring[1] : 0;
     // event building: an entry joins a trigger's event when lo <= t_trigger - t_entry <= hi (ns, on the grandfather time)
     auto ssdAttach = ps.get<std::vector<int64_t> >("ssdAttachWindow",{-350,200}); // SSD frames: late (negative) to early edge
     if(ssdAttach.size() != 2 || ssdAttach[0] > ssdAttach[1]) throw cet::exception("RawDataUnpacker") << "ssdAttachWindow must be [low, high] with low <= high";
@@ -1114,9 +1119,29 @@ namespace rawdata {
 		// onto false offsets in windows inside CAEN dead periods (high-rate spills), so it is used only without a line.
 		const bool hasLine = fSyncQuality.board(idChild == fragIdGrandfather ? uint32_t(773) : uint32_t(idChild)).isSeeded || fTWErr0[idChild] < INT_MAX;
 		std::vector<int> remainder;
-		if(fMatchOnLine && hasLine)
+		if(fMatchOnLine && hasLine) {
+			// Centring check: residual-peak histograms per spill half (nothing applied); flag kCentringShift if the peak lies
+			// further from the line than the limit at spill start or end. Start / end = 0.5 % / 99.5 % of the child times:
+			// stray timestamps far outside the spill (or wrapped negative ones) would extrapolate the slope to nonsense.
+			if(fCentringCheck && !tsChild.empty()) {
+				double tRef = 0;
+				std::string log;
+				auto [delta, slope] = histCentre(tsGrand, tsChild, tRef, log);
+				std::vector<uint64_t> sorted(tsChild.begin(), tsChild.end());
+				const size_t iLo = sorted.size() / 200, iHi = sorted.size() - 1 - sorted.size() / 200;
+				std::nth_element(sorted.begin(), sorted.begin() + iLo, sorted.end()); const double tFirst = double(sorted[iLo]);
+				std::nth_element(sorted.begin(), sorted.begin() + iHi, sorted.end()); const double tLast = double(sorted[iHi]);
+				const double shiftFirst = delta + slope * (tFirst - tRef), shiftLast = delta + slope * (tLast - tRef);
+				const bool isSSD = idChild == fragIdGrandfather;
+				const double limit = isSSD ? fCentringLimitSSD : fCentringLimitBoard;
+				const bool flag = std::max(std::abs(shiftFirst), std::abs(shiftLast)) > limit;
+				printf("Centring check (%s): peak vs line %.1f ns at spill start, %.1f ns at end (limit %.0f ns)%s\n", isSSD ? "SSDs" : ("board " + std::to_string(idChild)).c_str(),
+				       shiftFirst, shiftLast, limit, flag ? ": FLAG CentringShift" : "");
+				if(fVerbosity > 0) std::cout << "  centring histograms:" << log << std::endl;
+				if(flag) fSyncQuality.flags |= emph::dq::SyncQuality::kCentringShift;
+			}
 			remainder = indexOfMatch(tsGrand, tsChild, timeUncertainty);
-		else
+		} else
 			remainder = compareGrandfather(tsGrand, tsChild, timeUncertainty);
 		masks[idChild].insert(masks[idChild].end(), remainder.begin(), remainder.end());
 

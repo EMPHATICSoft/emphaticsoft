@@ -595,4 +595,62 @@
 		}
 		return { N_matched, timeOffset, scale };
 	}
+
+	// Peak of the pairing residuals (nearest grandfather - child, child already on its line) in each half of the spill,
+	// finer histograms level by level (+-10 us / 100 ns, +-1 us / 10 ns, +-300 ns / 4 ns, smoothed). Returns {delta at
+	// tRef, slope}: the peak sits at delta + slope * (child - tRef) from the line. Used as a check only (the least-squares
+	// line is the better centre for the flat 150 ns SSD box). Per-level record in log.
+	template <typename T>
+	std::pair<double, double> histCentre(const std::vector<T>& grandfatherIn, const std::vector<T>& childIn, double& tRef, std::string& logOut) {
+		struct Level { double range, bin; int halfWidth; }; // +-range, bin width, smoothing: 2 * halfWidth + 1 bins
+		const std::vector<Level> levels = {{10e3, 100, 1}, {1e3, 10, 1}, {300, 4, 3}};
+		const size_t minPeak = 20;
+		std::vector<double> grandfather(grandfatherIn.begin(), grandfatherIn.end());
+		std::sort(grandfather.begin(), grandfather.end());
+		std::vector<double> child(childIn.begin(), childIn.end());
+		std::ostringstream log;
+		double delta = 0, slope = 0;
+		tRef = 0;
+		if(grandfather.size() < 2 || child.size() < 2 * minPeak) { logOut = " too few events"; return {0, 0}; }
+		{ std::vector<double> sorted(child); std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end()); tRef = sorted[sorted.size() / 2]; }
+		for(const auto& level : levels) {
+			const size_t nBins = size_t(2 * level.range / level.bin) + 1;
+			double peak[2] = {0, 0}, time[2] = {tRef, tRef};
+			size_t height[2] = {0, 0};
+			for(int half = 0; half < 2; ++half) {
+				std::vector<double> hist(nBins, 0);
+				double timeSum = 0; size_t N = 0;
+				for(double c : child) {
+					if((half == 0) != (c < tRef)) continue;
+					double predicted = c + delta + slope * (c - tRef);
+					size_t above = std::lower_bound(grandfather.begin(), grandfather.end(), predicted) - grandfather.begin();
+					above = std::min(std::max(above, size_t(1)), grandfather.size() - 1);
+					double g = (std::abs(grandfather[above-1] - predicted) < std::abs(grandfather[above] - predicted)) ? grandfather[above-1] : grandfather[above];
+					double r = g - predicted;
+					if(std::abs(r) >= level.range) continue;
+					hist[std::min(nBins - 1, size_t((r + level.range) / level.bin))] += 1;
+					timeSum += c; ++N;
+				}
+				size_t best = 0; double bestSum = -1;
+				for(size_t i = level.halfWidth; i + level.halfWidth < nBins; ++i) {
+					double sum = 0;
+					for(int k = -level.halfWidth; k <= level.halfWidth; ++k) sum += hist[i + k];
+					if(sum > bestSum) { bestSum = sum; best = i; }
+				}
+				double weight = 0, centre = 0;
+				for(int k = -level.halfWidth; k <= level.halfWidth; ++k) { weight += hist[best + k]; centre += hist[best + k] * (-level.range + (best + k + 0.5) * level.bin); }
+				peak[half] = weight > 0 ? centre / weight : 0;
+				height[half] = size_t(bestSum);
+				time[half] = N ? timeSum / N : tRef;
+			}
+			if(height[0] < minPeak || height[1] < minPeak) { log << " +-" << level.range << " ns: peak too small (" << height[0] << ", " << height[1] << "), stop;"; break; }
+			double s = time[1] > time[0] ? (peak[1] - peak[0]) / (time[1] - time[0]) : 0;
+			delta += peak[0] + s * (tRef - time[0]);
+			slope += s;
+			log << " +-" << level.range << "/" << level.bin << " ns: peaks " << std::fixed << std::setprecision(1) << peak[0] << " / " << peak[1]
+			    << " (" << height[0] << ", " << height[1] << ") -> delta " << delta << " ns, slope " << std::setprecision(3) << slope * 1e9 << " ns/s;";
+		}
+		logOut = log.str();
+		return {delta, slope};
+	}
 #endif

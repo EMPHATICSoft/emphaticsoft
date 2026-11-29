@@ -93,6 +93,8 @@ namespace emph {
       double  fMinMatchFraction;
       bool    fGlobalSyncFallback;
       bool    fMatchOnLine;
+      bool    fCentringCheck;                // residual-peak check (flag only)
+      double  fCentringLimitSSD, fCentringLimitBoard; // ns
       int64_t fSSDAttachLow, fSSDAttachHigh; // event building window for SSD frames (ns)
       int64_t fBoardAttachWindow;            // event building window for CAEN / TRB3 (+-, ns)
       int64_t fAmbiguousSSDDistance;         // ns

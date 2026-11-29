@@ -52,7 +52,9 @@ namespace dq {
       kSSDNotSynced        = 1 << 8, ///< SSDs left out of the events (not synced)
       kSSDTimestampMasked  = 1 << 9, ///< SSD timestamps that jumped by >= 2^32 ticks kept only their lower 32 bits (those events' SSD degraded)
       // repaired (bit added later)
-      kBoardTimesUnordered = 1 << 10 ///< a board's timestamps (on the grandfather time) not in time order in the DAQ order; taken in time order for the event building
+      kBoardTimesUnordered = 1 << 10, ///< a board's timestamps (on the grandfather time) not in time order in the DAQ order; taken in time order for the event building
+      // check only (bit added later)
+      kCentringShift       = 1 << 11 ///< the residual-peak (centring) histograms put a board's peak further from its line than allowed (fhicl centringCheckLimits, default SSD 150 ns, CAEN/TRB3 25 ns) at spill start or end; nothing corrected
     };
     static constexpr uint32_t kLossFlags = kCAENResetUnpinned | kTRB3Missing | kBoardDropped | kSSDNotSynced; ///< kSSDTimestampMasked keeps the events (degraded, not lost)
 
