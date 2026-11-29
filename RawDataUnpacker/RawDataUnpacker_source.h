@@ -91,6 +91,8 @@ namespace emph {
       bool    fSeedTimeSync;
       double  fSeedMinMatchFraction;
       double  fMinMatchFraction;
+      bool    fGlobalSyncFallback;
+      bool    fMatchOnLine;
       bool    fSSDSynced;
       int     fVerbosity;
       int     fNumWaveFormPlots;

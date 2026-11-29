@@ -531,4 +531,68 @@
 		}
 		return { N_matched, timeOffset, scale };
 	}
+
+	// Whole-stream sync, the fallback when seedSync finds no line (e.g. a spill whose trigger gaps have no distinctive
+	// pattern). Histogram of ALL pairwise differences grandfather - child in 10 us bins over both spans: dead periods
+	// and look-alike stretches only add a flat background, the true offset is the peak (densest 3 adjacent bins, drift
+	// smear). Then the seed's nearest-neighbour refinement (30, 10, 3, 1 us, 300 ns). Returns <N_matched, timeOffset, scale>
+	// (N_matched = 0: no significant peak); peak, background and significance in info.
+	struct GlobalSyncInfo { double peak = 0, background = 0, significance = 0; size_t nBins = 0; };
+	template <typename T>
+	std::tuple<uint64_t, double, double> globalSync(std::vector<T> grandfatherIn, std::vector<T> childIn, GlobalSyncInfo& info) {
+		info = GlobalSyncInfo();
+		const double binWidth = 10e3; // ns
+		const double minSignificance = 10;
+		std::vector<double> grandfather(grandfatherIn.begin(), grandfatherIn.end());
+		std::vector<double> child(childIn.begin(), childIn.end());
+		if(grandfather.size() < 32 || child.size() < 32) return {0, 0, 1};
+		std::sort(grandfather.begin(), grandfather.end());
+		std::sort(child.begin(), child.end());
+		const double lo = grandfather.front() - child.back() - binWidth, hi = grandfather.back() - child.front(); // one bin margin against rounding
+		const size_t nBins = size_t((hi - lo) / binWidth) + 3;
+		info.nBins = nBins;
+		if(nBins > 50000000) return {0, 0, 1}; // > 500 s of offsets: not one spill
+		std::vector<uint32_t> hist(nBins, 0);
+		const double inverseWidth = 1.0 / binWidth;
+		for(double childTime : child) {
+			const double base = -childTime - lo;
+			for(double grandTime : grandfather) ++hist[size_t((grandTime + base) * inverseWidth)];
+		}
+		// densest 3 adjacent bins, background = mean bin away from them
+		size_t bestBin = 1; uint64_t best = 0;
+		for(size_t i = 1; i + 1 < nBins; ++i) {
+			uint64_t sum = uint64_t(hist[i-1]) + hist[i] + hist[i+1];
+			if(sum > best) { best = sum; bestBin = i; }
+		}
+		uint64_t total = 0, near = 0;
+		for(size_t i = 0; i < nBins; ++i) { total += hist[i]; if(i + 50 >= bestBin && i <= bestBin + 50) near += hist[i]; }
+		const double background = 3.0 * (total - near) / std::max<double>(1, nBins - 101);
+		info.peak = best; info.background = background;
+		info.significance = (best - background) / std::sqrt(background + 1);
+		if(info.significance < minSignificance) return {0, 0, 1};
+		// weighted centre of the 3 bins
+		double weightSum = 0, centre = 0;
+		for(size_t i = bestBin - 1; i <= bestBin + 1; ++i) { weightSum += hist[i]; centre += hist[i] * (lo + (i + 0.5) * binWidth); }
+		double timeOffset = centre / weightSum, scale = 1;
+
+		uint64_t N_matched = 0;
+		std::vector<double> fitChild, fitGrand;
+		for(double matchWindow : {30e3, 10e3, 3e3, 1e3, 300.0}) {
+			fitChild.clear();
+			fitGrand.clear();
+			for(auto time : child) {
+				double predicted = timeOffset + scale * time;
+				size_t above = std::lower_bound(grandfather.begin(), grandfather.end(), predicted) - grandfather.begin();
+				above = std::min(std::max(above, size_t(1)), grandfather.size() - 1);
+				size_t nearest = (std::abs(grandfather[above-1] - predicted) < std::abs(grandfather[above] - predicted)) ? above - 1 : above;
+				if(std::abs(grandfather[nearest] - predicted) < matchWindow) {
+					fitChild.push_back(time);
+					fitGrand.push_back(grandfather[nearest]);
+				}
+			}
+			N_matched = fitChild.size();
+			if(N_matched > 2) fitLine(fitChild, fitGrand, timeOffset, scale);
+		}
+		return { N_matched, timeOffset, scale };
+	}
 #endif

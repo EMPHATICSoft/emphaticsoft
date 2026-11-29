@@ -109,6 +109,8 @@ namespace rawdata {
     fSeedTimeSync = ps.get<bool>("seedTimeSync",true); // seed TWCorr0/1 from inter-trigger gaps (see seedSync in TimeSync.h)
     fSeedMinMatchFraction = ps.get<double>("seedMinMatchFraction",0.5); // a seed counts only if this fraction of the child's events match
     fMinMatchFraction = ps.get<double>("minMatchFraction",0.2); // a board (or the SSDs) with fewer matched events after calibration is left out of the events
+    fGlobalSyncFallback = ps.get<bool>("globalSyncFallback",true); // seed failed: try the whole-stream histogram (globalSync in TimeSync.h)
+    fMatchOnLine = ps.get<bool>("matchOnLine",true); // a seeded / fitted board is paired directly on its line, not by the windowed cross-correlation
     fSSDSynced = true;
     // neighbouring art files (same run, subrun -1 and +1) for misfiled TRB3 data; empty = not used
     for (int fileOffset : {-1, +1}) {
@@ -814,6 +816,17 @@ namespace rawdata {
 				printf("Seed %s vs board %d: drift %.3f ppm, offset %.0f ns, matched %lu of %zu%s\n", childName.c_str(), grandId,
 				       (scale - 1) * 1e6, timeOffset, (unsigned long)N_matched, N_child, isGood(N_matched, N_child) ? "" : ": too few matched, not used");
 		};
+		// seed from the trigger gaps; if that finds no usable line, the whole-stream histogram (globalSync) as fallback
+		auto seed = [&](const std::string& childName, auto grand, auto child) -> std::tuple<uint64_t, double, double> {
+			auto result = seedSync(grand, child);
+			if(!fGlobalSyncFallback || isGood(std::get<0>(result), child.size())) return result;
+			GlobalSyncInfo info;
+			auto global = globalSync(grand, child, info);
+			printf("Global sync %s (seed fallback): drift %.3f ppm, offset %.0f ns, matched %lu of %zu | peak %.0f, background %.1f, significance %.1f\n",
+			       childName.c_str(), (std::get<2>(global) - 1) * 1e6, std::get<1>(global), (unsigned long)std::get<0>(global), child.size(),
+			       info.peak, info.background, info.significance);
+			return isGood(std::get<0>(global), child.size()) ? global : result;
+		};
 
 		// candidates: most events first; ties keep fFragId order, so the first is determineGrandfather's choice
 		std::vector<artdaq::Fragment::fragment_id_t> candidates(fFragId);
@@ -824,7 +837,7 @@ namespace rawdata {
 		for(auto candidate : candidates) {
 			auto grandTimes = boardTimes(candidate);
 			if(!ssdTimes.empty()) {
-				auto [N_matched, timeOffset, scale] = seedSync(std::vector<double>(grandTimes.begin(), grandTimes.end()), ssdTimes);
+				auto [N_matched, timeOffset, scale] = seed("SSD vs board " + std::to_string(candidate), std::vector<double>(grandTimes.begin(), grandTimes.end()), ssdTimes);
 				report("SSD", candidate, N_matched, timeOffset, scale, ssdTimes.size());
 				if(!isGood(N_matched, ssdTimes.size())) continue;
 				ssdOffset = timeOffset;
@@ -835,7 +848,7 @@ namespace rawdata {
 					if(fragId == candidate) continue;
 					++N_other;
 					auto childTimes = boardTimes(fragId);
-					auto [N_matched, timeOffset, scale] = seedSync(grandTimes, childTimes);
+					auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " vs candidate " + std::to_string(candidate), grandTimes, childTimes);
 					if(isGood(N_matched, childTimes.size())) ++N_good;
 				}
 				if(2 * N_good < N_other) {
@@ -868,7 +881,7 @@ namespace rawdata {
 		for(auto fragId : fFragId) {
 			if(fragId == fragIdGrandfather) continue;
 			auto childTimes = boardTimes(fragId);
-			auto [N_matched, timeOffset, scale] = seedSync(grandTimes, childTimes);
+			auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " vs board " + std::to_string(fragIdGrandfather), grandTimes, childTimes);
 			report("board " + std::to_string(fragId), fragIdGrandfather, N_matched, timeOffset, scale, childTimes.size());
 			if(!isGood(N_matched, childTimes.size())) {
 				if(std::find(fTRB3FragIds.begin(), fTRB3FragIds.end(), fragId) != fTRB3FragIds.end())
@@ -894,7 +907,7 @@ namespace rawdata {
 				if(!isUnseeded && !isMissing) continue;
 				auto& neighbourTimes = neighbour.timestamps[fragId];
 				std::vector<uint64_t> childTimes(neighbourTimes.begin() + std::min<size_t>(1, neighbourTimes.size()), neighbourTimes.end());
-				auto [N_matched, timeOffset, scale] = seedSync(grandTimes, childTimes);
+				auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " (" + neighbour.label + " file)", grandTimes, childTimes);
 				report("board " + std::to_string(fragId) + " (" + neighbour.label + " file)", fragIdGrandfather, N_matched, timeOffset, scale, childTimes.size());
 				if(!isGood(N_matched, childTimes.size())) continue;
 
@@ -1086,8 +1099,15 @@ namespace rawdata {
 
 		masks[idChild].clear();
 		masks[idChild].push_back(-1);
-		// Find matches
-		auto remainder = compareGrandfather(tsGrand, tsChild, timeUncertainty);
+		// Find matches. A board (or the SSDs) with a line from the seed or an accepted fit is paired directly on that line:
+		// nearest grandfather event within +-timeUncertainty. The windowed cross-correlation (compareGrandfather) can lock
+		// onto false offsets in windows inside CAEN dead periods (high-rate spills), so it is used only without a line.
+		const bool hasLine = fSyncQuality.board(idChild == fragIdGrandfather ? uint32_t(773) : uint32_t(idChild)).isSeeded || fTWErr0[idChild] < INT_MAX;
+		std::vector<int> remainder;
+		if(fMatchOnLine && hasLine)
+			remainder = indexOfMatch(tsGrand, tsChild, timeUncertainty);
+		else
+			remainder = compareGrandfather(tsGrand, tsChild, timeUncertainty);
 		masks[idChild].insert(masks[idChild].end(), remainder.begin(), remainder.end());
 
 		// because we ignored the first event, we need to +1 each matched index
