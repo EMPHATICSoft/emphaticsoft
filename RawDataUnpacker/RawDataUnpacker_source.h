@@ -93,6 +93,10 @@ namespace emph {
       double  fMinMatchFraction;
       bool    fGlobalSyncFallback;
       bool    fMatchOnLine;
+      int64_t fSSDAttachLow, fSSDAttachHigh; // event building window for SSD frames (ns)
+      int64_t fBoardAttachWindow;            // event building window for CAEN / TRB3 (+-, ns)
+      int64_t fAmbiguousSSDDistance;         // ns
+      std::string fAmbiguousSSDMode;         // flag, drop, none
       bool    fSSDSynced;
       int     fVerbosity;
       int     fNumWaveFormPlots;
@@ -148,6 +152,7 @@ namespace emph {
       emph::dq::SyncQuality fSyncQuality; // time-sync problems met in this spill; subrun product ("raw","TimeSync")
       // per-event time-sync record (EventSync, event product ("raw","TimeSync"))
       std::vector<bool> fSSDMasked; // SSD events whose timestamp kept only its lower 32 bits (fixSSDTimestamps)
+      std::vector<bool> fSSDAmbiguous; // SSD events attached to a trigger that has another trigger close by (owner not certain)
       std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::pair<int64_t,int64_t> > > fSuspectSpans; // board time: reset gaps, unpinned blocks
       std::vector<std::tuple<int64_t,int64_t,uint32_t> > fSuspectWindows; // the same in grandfather time, with the board's detectors
       uint32_t fLostDetectors;    // no readout in this spill

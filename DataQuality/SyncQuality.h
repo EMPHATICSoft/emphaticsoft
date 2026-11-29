@@ -50,7 +50,9 @@ namespace dq {
       kTRB3Missing         = 1 << 6, ///< TRB3 read, but no TRB3 data of this spill in this or the neighbouring files
       kBoardDropped        = 1 << 7, ///< a board left out of the events (not synced)
       kSSDNotSynced        = 1 << 8, ///< SSDs left out of the events (not synced)
-      kSSDTimestampMasked  = 1 << 9  ///< SSD timestamps that jumped by >= 2^32 ticks kept only their lower 32 bits (those events' SSD degraded)
+      kSSDTimestampMasked  = 1 << 9, ///< SSD timestamps that jumped by >= 2^32 ticks kept only their lower 32 bits (those events' SSD degraded)
+      // repaired (bit added later)
+      kBoardTimesUnordered = 1 << 10 ///< a board's timestamps (on the grandfather time) not in time order in the DAQ order; taken in time order for the event building
     };
     static constexpr uint32_t kLossFlags = kCAENResetUnpinned | kTRB3Missing | kBoardDropped | kSSDNotSynced; ///< kSSDTimestampMasked keeps the events (degraded, not lost)
 

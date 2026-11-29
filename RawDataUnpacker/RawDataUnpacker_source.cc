@@ -39,6 +39,7 @@
 #include "TF1.h"
 #include "TFitResult.h"
 #include "TFitResultPtr.h"
+#include "cetlib_except/exception.h"
 #include "TGraph.h"
 #include "TVector.h"
 
@@ -111,6 +112,15 @@ namespace rawdata {
     fMinMatchFraction = ps.get<double>("minMatchFraction",0.2); // a board (or the SSDs) with fewer matched events after calibration is left out of the events
     fGlobalSyncFallback = ps.get<bool>("globalSyncFallback",true); // seed failed: try the whole-stream histogram (globalSync in TimeSync.h)
     fMatchOnLine = ps.get<bool>("matchOnLine",true); // a seeded / fitted board is paired directly on its line, not by the windowed cross-correlation
+    // event building: an entry joins a trigger's event when lo <= t_trigger - t_entry <= hi (ns, on the grandfather time)
+    auto ssdAttach = ps.get<std::vector<int64_t> >("ssdAttachWindow",{-350,200}); // SSD frames: late (negative) to early edge
+    if(ssdAttach.size() != 2 || ssdAttach[0] > ssdAttach[1]) throw cet::exception("RawDataUnpacker") << "ssdAttachWindow must be [low, high] with low <= high";
+    fSSDAttachLow = ssdAttach[0]; fSSDAttachHigh = ssdAttach[1];
+    fBoardAttachWindow = ps.get<int64_t>("boardAttachWindow",50); // CAEN and TRB3: +-
+    fAmbiguousSSDDistance = ps.get<int64_t>("ambiguousSSDDistance",1000); // another trigger this close: the SSD frame's owner is not certain
+    fAmbiguousSSDMode = ps.get<std::string>("ambiguousSSDMode","flag"); // "flag" (attach, mark the event's SSD degraded), "drop" (not attached), "none"
+    if(fAmbiguousSSDMode != "flag" && fAmbiguousSSDMode != "drop" && fAmbiguousSSDMode != "none")
+      throw cet::exception("RawDataUnpacker") << "ambiguousSSDMode must be flag, drop or none, not " << fAmbiguousSSDMode;
     fSSDSynced = true;
     // neighbouring art files (same run, subrun -1 and +1) for misfiled TRB3 data; empty = not used
     for (int fileOffset : {-1, +1}) {
@@ -1269,84 +1279,102 @@ namespace rawdata {
 			setBoardDetectors();
 			fSyncQuality.grandfather = fragIdGrandfather;
 			prepareEventSync();
+			// Every entry's timestamp projected to the grandfather. The event building takes each board's entries in this
+			// time order; entries that are out of time order in the DAQ order are counted and flagged before sorting.
+			std::vector<std::vector<int64_t>> projTime(fFragId.size() + 1);
+			for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
+				const auto fragId = ifrag < fFragId.size() ? fFragId[ifrag] : ssdId;
+				const size_t size = ifrag < fFragId.size() ? fFragTimestamps[fragId].size() : (fSSDSynced ? fSSDRawDigits.size() : 0);
+				auto& t = projTime[ifrag];
+				t.resize(size);
+				for(size_t i = 0; i < size; ++i) {
+					if(fragId == ssdId) // SSD
+						t[i] = std::round(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[i].first);
+					else if(fragId != fragIdGrandfather) // CAEN and TRB3 children
+						t[i] = std::round(fTWCorr0[fragId] + fTWCorr1[fragId]*fFragTimestamps[fragId][i]);
+					else // grandfather
+						t[i] = fFragTimestamps[fragId][i];
+				}
+				size_t nUnordered = 0;
+				for(size_t i = 1; i < size; ++i)
+					if(t[i] < t[i-1]) ++nUnordered;
+				if(nUnordered > 0) {
+					std::cout << "Board " << fragId << ": " << nUnordered << " of " << size
+					          << " timestamps earlier than the one before them; taken in time order for the event building" << std::endl;
+					fSyncQuality.flags |= emph::dq::SyncQuality::kBoardTimesUnordered;
+				}
+			}
 			std::cout << fSyncQuality << std::endl;
 			art::put_product_in_principal(std::make_unique<emph::dq::SyncQuality>(fSyncQuality), *outSR, "raw", "TimeSync");
 
 			{// limit scope of punch card
 				std::cout << "Preparing punch card" << std::endl;
-				std::vector<std::list<size_t>> punchCards;
-				// Set up punch card for each CAEN, TRB3, and SSD
+				// Punch card of each CAEN, TRB3 and the SSDs: indices of the entries not yet in an event, in time order
+				std::vector<std::list<size_t>> punchCards(fFragId.size() + 1);
 				for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
-					auto fragId = ssdId;
-					auto size = fSSDSynced ? fSSDRawDigits.size() : 0;
-					if(ifrag < fFragId.size()) {
-						fragId = fFragId[ifrag];
-						size = fFragTimestamps[fragId].size();
-					}
-					std::list<size_t> punchCard;
-					for(size_t index = 0; index < size; ++index)
-						punchCard.push_back(index);
-					punchCards.push_back(punchCard);
+					const auto& t = projTime[ifrag];
+					for(size_t index = 0; index < t.size(); ++index)
+						punchCards[ifrag].push_back(index);
+					punchCards[ifrag].sort([&t](size_t a, size_t b) { return t[a] < t[b]; }); // stable
 				}
+				// Attach windows: an entry B joins the event of A when lo <= tA - tB <= hi (ns). SSD frames come up to
+				// ~2 BCO ticks late (and some early) at high rate, so their window is asymmetric (SSD late = negative).
+				// SSD frames attached to a trigger with another trigger within fAmbiguousSSDDistance: owner not certain;
+				// "flag" = attach and mark the event's SSD degraded (EventSync), "drop" = leave the frame unattached.
+				fSSDAmbiguous.assign(fSSDSynced ? fSSDRawDigits.size() : 0, false);
+				size_t nAmbiguous = 0;
+				const bool ambigFlag = fAmbiguousSSDMode == "flag", ambigDrop = fAmbiguousSSDMode == "drop";
 
 				std::cout << "Time to stack the events" << std::endl;
-				// Iterate over list instead of all timestamps
 				for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
-
-					auto fragA = ssdId;
-					if(ifrag < fFragId.size())
-						fragA = fFragId[ifrag];
+					const auto fragA = ifrag < fFragId.size() ? fFragId[ifrag] : ssdId;
+					// per board: first entry that can still match (A goes up in time, so entries before it never can)
+					std::vector<std::list<size_t>::iterator> first(fFragId.size() + 1);
+					std::vector<int64_t> timesA(projTime[ifrag]); std::sort(timesA.begin(), timesA.end()); // neighbours of A
+					for (size_t jfrag=0; jfrag <= fFragId.size(); ++jfrag) first[jfrag] = punchCards[jfrag].begin();
 
 					for(auto it = punchCards[ifrag].begin(); it != punchCards[ifrag].end(); ++it) {
-						auto iA = *it; // index of time stamp to be checked
+						const auto iA = *it;
+						const int64_t tsA = projTime[ifrag][iA];
 						std::vector<std::pair<uint64_t,uint64_t>> event;
-						int64_t tsA;
-						// Project timestamp to grandfather
-						if(fragA == ssdId) // SSD
-							tsA = std::round(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[iA].first);
-						else if(fragA != fragIdGrandfather) // CAEN and TRB3 children
-							tsA = std::round(fTWCorr0[fragA] + fTWCorr1[fragA]*fFragTimestamps[fragA][iA]);
-						else // grandfather
-							tsA = fFragTimestamps[fragA][iA];
 						event.push_back(std::make_pair(fragA, iA));
 
 						for (size_t jfrag=ifrag + 1; jfrag <= fFragId.size(); ++jfrag) {
-							auto fragB = ssdId;
-							if(jfrag < fFragId.size())
-								fragB = fFragId[jfrag];
-
-							uint64_t best = 100;
-							auto closest = punchCards[jfrag].end(); // closest entry within 100 ns so far
-							for(auto jt = punchCards[jfrag].begin(); jt != punchCards[jfrag].end(); ++jt) {
-								auto iB = *jt; // index of time stamp to be checked
-								int64_t tsB;
-								// Project timestamp to grandfather
-								if(fragB == ssdId) // SSD
-									tsB = std::round(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[iB].first);
-								else if(fragB != fragIdGrandfather)
-									tsB = std::round(fTWCorr0[fragB] + fTWCorr1[fragB]*fFragTimestamps[fragB][iB]);
-								else
-									tsB = fFragTimestamps[fragB][iB];
-
-								// Adjust this resolution as needed
-								if(std::llabs(tsA - tsB) <= best) { // FOUND YOU
-									best = std::llabs(tsA - tsB);
-									closest = jt;
-								} else if(closest != punchCards[jfrag].end())
-									break; // moving away from the closest entry
+							const auto fragB = jfrag < fFragId.size() ? fFragId[jfrag] : ssdId;
+							const int64_t lo = fragB == ssdId ? fSSDAttachLow : -fBoardAttachWindow, hi = fragB == ssdId ? fSSDAttachHigh : fBoardAttachWindow;
+							auto& card = punchCards[jfrag];
+							const auto& tB = projTime[jfrag];
+							while(first[jfrag] != card.end() && tsA - tB[*first[jfrag]] > hi) ++first[jfrag];
+							// closest entry inside the window
+							auto closest = card.end();
+							int64_t bestAbs = INT64_MAX;
+							for(auto jt = first[jfrag]; jt != card.end(); ++jt) {
+								const int64_t d = tsA - tB[*jt];
+								if(d < lo) break; // later entries are even further away
+								if(std::llabs(d) < bestAbs) { bestAbs = std::llabs(d); closest = jt; }
 							}
-							// Attach the closest entry itself (its own index: earlier events may have erased its neighbours, so it need not be iB-1),
-							// also when it is the last entry of the punch card
-							if(closest != punchCards[jfrag].end()) {
+							if(closest != card.end() && fragB == ssdId && (ambigFlag || ambigDrop)) {
+								auto lo2 = std::lower_bound(timesA.begin(), timesA.end(), tsA - fAmbiguousSSDDistance);
+								auto hi2 = std::upper_bound(timesA.begin(), timesA.end(), tsA + fAmbiguousSSDDistance);
+								if(hi2 - lo2 > 1) { // another trigger (entry of board A) within the distance
+									++nAmbiguous;
+									if(ambigDrop) continue;
+									fSSDAmbiguous[*closest] = true;
+								}
+							}
+							if(closest != card.end()) {
 								event.push_back(std::make_pair(fragB, *closest));
-								// Remove element from punch card to indicate this event has been handled
-								punchCards[jfrag].erase(closest);
+								// remove it from the punch card: this entry is in an event now
+								if(closest == first[jfrag]) first[jfrag] = card.erase(closest);
+								else card.erase(closest);
 							}
 						}
 						// After checking all other fragID's, push this event on the stack
 						eventStack.push_back(std::make_pair(tsA, event));
 					}
 				}
+				if(ambigFlag || ambigDrop)
+					printf("SSD frames with another trigger within %ld ns: %zu (%s)\n", (long)fAmbiguousSSDDistance, nAmbiguous, fAmbiguousSSDMode.c_str());
 			}
 			// Difference of Differences Metric
 			for(auto fragId: fFragId) {
@@ -1460,7 +1488,10 @@ namespace rawdata {
 			const int64_t eventTime = event.first;
 			uint32_t degradedHere = 0; // detectors degraded in this event only
 			fPrevTS = event.first; // set this to guarantee at least one run through the loop
-			while(fPrevTS - event.first < 100) {
+			// Stack entries with the same time form one art event. The event building already attaches every board's entry
+			// within its window, so no time window is applied here. (The former test `fPrevTS - event.first < 100` is unsigned
+			// and the stack is taken in increasing time, so it was true only for equal times: same behaviour.)
+			while(event.first == fPrevTS) {
 				eventStack.pop_back(); // remove event from stack
 				fPrevTS = event.first;
 				for(auto attendee : event.second) {
@@ -1468,6 +1499,7 @@ namespace rawdata {
 					auto index = attendee.second;
 					if(fReadSSDData && fragId == ssdId) { // SSD
 						if(index < fSSDMasked.size() && fSSDMasked[index]) degradedHere |= 1u << emph::geo::SSD;
+						if(index < fSSDAmbiguous.size() && fSSDAmbiguous[index]) degradedHere |= 1u << emph::geo::SSD; // owner not certain
 						auto & ssdDigs = fSSDRawDigits[index].second;
 						for (auto ssdDig : ssdDigs) {
 							auto tssdDig(ssdDig);

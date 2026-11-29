@@ -110,7 +110,8 @@ namespace dq {
   std::ostream& operator<< (std::ostream& o, const SyncQuality& s)
   {
     static const char* names[] = {"CAENWrapped", "CAENReset", "TRB3FromNeighbour", "GrandfatherReplaced", "SeedFailed",
-                                  "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked"};
+                                  "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked",
+                                  "BoardTimesUnordered"};
     o << "Sync status: flags 0x" << std::hex << s.flags << std::dec << " (";
     bool isFirst = true;
     for (size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) {
