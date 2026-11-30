@@ -312,11 +312,34 @@ namespace ssd {
 	    else
 	      cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << stationNames_[s] << " no triggers" << endl;
 	  }
+
+	// Counter-offset fix: per board, the constant offset of its trigger counter from FER0's (0 for nearly all boards).
+	// FER2-4 count BCO at half FER0's rate (merge() doubles their BCO), so their gaps are doubled too.
+	counterOffset_.clear();
+	std::map<uint64_t,uint32_t> refTimes;
+	triggerTimes(stationBuffers_[ref], refTimes);
+	for (unsigned int s = 1; s < stationNames_.size(); s++)
+	  {
+	    const std::string& name = stationNames_[s];
+	    std::map<uint64_t,uint32_t> boardTimes;
+	    for (const std::string& b : boardBuffers_[name])
+	      triggerTimes(b, boardTimes);
+	    if (boardTimes.empty())
+	      continue;
+	    const unsigned boardScale = (name == "FER2" || name == "FER3" || name == "FER4") ? 2 : 1;
+	    unsigned matched = 0, compared = 0;
+	    const int64_t off = findCounterOffset(refTimes, 1, boardTimes, boardScale, matched, compared);
+	    counterOffset_[name] = off;
+	    if (off != 0 || compared < 20 || matched < 0.9 * compared)
+	      cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name
+		   << " counter offset " << off << " (" << matched << " of " << compared << " trigger gaps match " << ref << ")" << endl;
+	  }
       }
     
       for (map<string, string>::iterator buffer = stationBuffers_.begin(); buffer != stationBuffers_.end(); buffer++)
 	{
 	  stationName = buffer->first;
+	  const int64_t counterOffset = counterOffset_.count(stationName) ? counterOffset_[stationName] : 0;
 	  //	unsigned int bufferPos = 0;
 	  //	EventMonicelli *currentEvent = 0;
 	  //	unsigned int currentTrigger = 0;
@@ -640,9 +663,13 @@ namespace ssd {
 				  std::cout << "[" << __LINE__ << "] EVENT DATA BCO: " << hex << eventBCO << " - bco: " << bco << " - " << dec << bco << " Trigger number: " << dec << triggerNumber_ << std::endl;
 				}
 			      // Fix: count from FER0's first trigger; triggers outside FER0's range belong to another subrun.
-			      if (triggerNumber_ < refFirstTrigger_ || triggerNumber_ > refLastTrigger_)
-				continue;
-			      triggerNumber_ -= refFirstTrigger_;
+			      // A board whose counter runs a constant amount ahead of FER0's is first brought onto FER0's count.
+			      {
+				const int64_t t = (int64_t)triggerNumber_ - counterOffset;
+				if (t < (int64_t)refFirstTrigger_ || t > (int64_t)refLastTrigger_)
+				  continue;
+				triggerNumber_ = (uint32_t)(t - (int64_t)refFirstTrigger_);
+			      }
 			    
 			      if (memory_[station].find(eventBCO) == memory_[station].end() && memory_[station].find(eventBCO - 1) == memory_[station].end() && memory_[station].find(eventBCO + 1) == memory_[station].end() && memory_[station].find(eventBCO - 2) == memory_[station].end() && memory_[station].find(eventBCO + 2) == memory_[station].end() && memory_[station].find(eventBCO + 3) == memory_[station].end() && memory_[station].find(eventBCO - 3) == memory_[station].end() && memory_[station].find(eventBCO + 4) == memory_[station].end() && memory_[station].find(eventBCO - 4) == memory_[station].end() && memory_[station].find(eventBCO + 5) == memory_[station].end() && memory_[station].find(eventBCO - 5) == memory_[station].end() && memory_[station].find(eventBCO + 6) == memory_[station].end() && memory_[station].find(eventBCO - 6) == memory_[station].end() && memory_[station].find(eventBCO + 7) == memory_[station].end() && memory_[station].find(eventBCO - 7) == memory_[station].end() && memory_[station].find(eventBCO + 8) == memory_[station].end() && memory_[station].find(eventBCO - 8) == memory_[station].end() && memory_[station].find(eventBCO + 9) == memory_[station].end() && memory_[station].find(eventBCO - 9) == memory_[station].end() && memory_[station].find(eventBCO + 10) == memory_[station].end() && memory_[station].find(eventBCO - 10) == memory_[station].end())
 				{
@@ -810,6 +837,91 @@ namespace ssd {
 	    }
 	}
       return found;
+    }
+
+    //-----------------------------------------------------------------------
+    // Counter-offset fix (2026-11-30): absolute trigger number -> low 32 BCO bits of its trigger word, added to times.
+    void FilesMerger::triggerTimes(const std::string& data, std::map<uint64_t,uint32_t>& times)
+    {
+      const int len = data.size();
+      for (int i = 8; i < len;)
+	{
+	  unsigned int nq = (unsigned char)data[i];
+	  i += 3;
+	  for (unsigned int q = 0; q < nq && i + 8 <= len; q++, i += 8)
+	    {
+	      uint32_t word = (data[i] & 0xff) + ((data[i + 1] & 0xff) << 8) + ((data[i + 2] & 0xff) << 16) + ((uint32_t)(data[i + 3] & 0xff) << 24);
+	      if ((word & 0xf) == 8 && ((word >> 4) & 0xf) == 0xf)
+		{
+		  uint32_t bco = (data[i + 4] & 0xff) + ((data[i + 5] & 0xff) << 8) + ((data[i + 6] & 0xff) << 16) + ((uint32_t)(data[i + 7] & 0xff) << 24);
+		  times[(word >> 8) & 0xffffff] = bco;
+		}
+	    }
+	}
+    }
+
+    //-----------------------------------------------------------------------
+    // Counter-offset fix (2026-11-30): offset C of a board's trigger counter from the reference's, found from the time gaps
+    // between consecutive triggers (independent of station delays and the High BCO bits): gap(ref, t) must equal gap(board, t + C)
+    // within kTol ticks (seen: within +-2). C = 0 is kept when it matches; otherwise candidates come from a vote over reference
+    // gaps and the best is accepted only if it matches too. matched / compared: gaps of the result (compared 0: no verdict, C = 0).
+    int64_t FilesMerger::findCounterOffset(const std::map<uint64_t,uint32_t>& ref, unsigned refScale,
+					   const std::map<uint64_t,uint32_t>& board, unsigned boardScale,
+					   unsigned& matched, unsigned& compared)
+    {
+      const int64_t  kTol = 3;           // gap tolerance, reference BCO ticks
+      const unsigned kMinCompared = 20;  // gaps needed for a verdict
+      const double   kMinShare = 0.9;    // share of gaps that must match
+      const unsigned kVoteSample = 300, kMaxCandidatesPerGap = 50;
+      std::map<uint64_t,int64_t> refGaps, boardGaps;
+      for (std::map<uint64_t,uint32_t>::const_iterator it = ref.begin(); it != ref.end(); ++it)
+	{
+	  std::map<uint64_t,uint32_t>::const_iterator nx = ref.find(it->first + 1);
+	  if (nx != ref.end()) refGaps[it->first] = (int64_t)(uint32_t)(nx->second - it->second) * refScale;
+	}
+      for (std::map<uint64_t,uint32_t>::const_iterator it = board.begin(); it != board.end(); ++it)
+	{
+	  std::map<uint64_t,uint32_t>::const_iterator nx = board.find(it->first + 1);
+	  if (nx != board.end()) boardGaps[it->first] = (int64_t)(uint32_t)(nx->second - it->second) * boardScale;
+	}
+      auto score = [&](int64_t c, unsigned& m, unsigned& n) {
+	m = n = 0;
+	for (std::map<uint64_t,int64_t>::const_iterator it = refGaps.begin(); it != refGaps.end(); ++it)
+	  {
+	    if ((int64_t)it->first + c < 0) continue;
+	    std::map<uint64_t,int64_t>::const_iterator b = boardGaps.find(it->first + c);
+	    if (b == boardGaps.end()) continue;
+	    n++;
+	    if (std::llabs(it->second - b->second) <= kTol) m++;
+	  }
+      };
+      auto good = [&](unsigned m, unsigned n) { return n >= kMinCompared && m >= kMinShare * n; };
+      score(0, matched, compared);
+      if (good(matched, compared) || refGaps.empty() || boardGaps.empty())
+	return 0;
+      // vote: board triggers whose gap equals a reference gap (within kTol), for a sample of reference gaps
+      std::vector<std::pair<int64_t,uint64_t> > byGap;
+      for (std::map<uint64_t,int64_t>::const_iterator it = boardGaps.begin(); it != boardGaps.end(); ++it)
+	byGap.push_back(std::make_pair(it->second, it->first));
+      std::sort(byGap.begin(), byGap.end());
+      std::map<int64_t,unsigned> votes;
+      unsigned sampled = 0;
+      for (std::map<uint64_t,int64_t>::const_iterator it = refGaps.begin(); it != refGaps.end() && sampled < kVoteSample; ++it, ++sampled)
+	{
+	  std::vector<std::pair<int64_t,uint64_t> >::iterator lo =
+	    std::lower_bound(byGap.begin(), byGap.end(), std::make_pair(it->second - kTol, (uint64_t)0));
+	  std::vector<std::pair<int64_t,uint64_t> >::iterator hi =
+	    std::upper_bound(byGap.begin(), byGap.end(), std::make_pair(it->second + kTol, (uint64_t)-1));
+	  if (hi - lo > (long)kMaxCandidatesPerGap) continue;  // gap too common to tell
+	  for (; lo != hi; ++lo) votes[(int64_t)lo->second - (int64_t)it->first]++;
+	}
+      int64_t best = 0; unsigned bestVotes = 0;
+      for (std::map<int64_t,unsigned>::const_iterator v = votes.begin(); v != votes.end(); ++v)
+	if (v->second > bestVotes) { best = v->first; bestVotes = v->second; }
+      unsigned m = 0, n = 0;
+      if (bestVotes > 0) score(best, m, n);
+      if (best != 0 && good(m, n)) { matched = m; compared = n; return best; }
+      return 0;  // no better offset: keep the counters as they are (matched / compared still describe C = 0)
     }
 
     //-----------------------------------------------------------------------
