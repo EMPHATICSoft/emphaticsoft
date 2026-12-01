@@ -60,7 +60,7 @@ namespace dq {
       // recording loss (bit added later): data never recorded, nothing to recover; not in kLossFlags (those drop data that exist)
       kLowCoverage         = 1 << 13, ///< a synced readout (board or SSDs) has entries in fewer than minCoverage (default 50 %) of the grandfather's events (e.g. SSD recording only the start of each spill, 1022 s5-s24); per event see EventSync::missingDetectors
       // repaired (bit added later)
-      kTRB3ClockShifted    = 1 << 14, ///< a TRB3 board's timestamps sat a constant offset from its sister TRB3 boards' (same triggers; e.g. 2598 s91 board 104: -2.75e12 ticks, wrapped below zero); put onto the sister's clock
+      kTRB3ClockShifted    = 1 << 14, ///< a TRB3 board's clock jumped against its sister TRB3 boards' (same triggers; e.g. 2598 s91 board 104 from trigger 547 on: -2.75e12 ticks, wrapped below zero); the pieces after the jumps moved back onto its own clock
       // not this subrun's spill (bit added later): no CAEN data here but TRB3 data, which after a beamless spill are the next
       // spill's (DAQ misfiling; the next subrun takes them, kTRB3FromNeighbour): these events repeat the next subrun's TRB3 data
       kNoCAENSpill         = 1 << 15  ///< CAEN boards (almost) empty while the TRB3 boards hold a spill: TRB3 data most likely the next subrun's; SSD-from-run not used; no events written (they would repeat the next subrun's spill)

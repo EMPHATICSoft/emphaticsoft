@@ -665,50 +665,93 @@ namespace rawdata {
 	}
 	std::vector<artdaq::Fragment::fragment_id_t> Unpacker::fixTRB3Timestamps(std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
 									     const std::vector<artdaq::Fragment::fragment_id_t>& boards) {
-		// The TRB3 boards record the same triggers. A board whose clock sits a constant offset away from its sisters'
-		// (2598 s91 board 104: -2 748 786 063 477 ticks, below zero, so its uint64 times wrap to ~1.8e19, where a double
-		// resolves only 2048 ns and the seed fails) is put onto the clock of the sister that most boards agree with:
-		// same number of triggers, gaps equal within 200 ns + 10 ppm in at least 90 % of them; the median offset
-		// (integer, wrapping) is subtracted. Everything in integers: the offset can be ~1e19.
+		// The TRB3 boards record the same triggers, so per trigger the difference of two boards' timestamps changes
+		// only slowly (offset + few-ppm drift). A board whose clock steps mid-spill (2598 s91 board 104: right for 546
+		// triggers, then from trigger 547 on -2 748 786 050 041 ticks, below zero, so its uint64 times wrap to ~1.8e19, where a double
+		// resolves only 2048 ns and the seed fails) is found as a jump of that difference against its sisters; each
+		// piece after a jump is moved back to the board's own offset (the piece within 1 s of the sister's clock),
+		// or onto the sister's clock if no piece is. Needs >= 3 boards with data (the reference is the board with
+		// the fewest jumps against the others), the same number of triggers, and gaps equal within 200 ns + 10 ppm
+		// in >= 90 % of them. Everything in integers: the offsets can be ~1e19.
 		std::vector<artdaq::Fragment::fragment_id_t> shifted;
-		const int64_t maxApart = 1000000000; // first triggers of one spill's boards are within 1 s
-		auto first = [&](artdaq::Fragment::fragment_id_t b) { return timestamps[b][1]; }; // [0] is a marker
-		auto apart = [](uint64_t a, uint64_t b) { return std::abs(int64_t(a - b)); };
+		const int64_t maxStep = 1000000;     // a jump of the per-trigger difference: > 1 ms
+		const int64_t maxApart = 1000000000; // a piece on the sister's clock: within 1 s
 		std::vector<artdaq::Fragment::fragment_id_t> withData;
 		for(auto b : boards) if(timestamps.count(b) && timestamps[b].size() > 2) withData.push_back(b);
-		if(withData.size() < 2) return shifted;
+		if(withData.size() < 3) return shifted;
+		auto diffs = [&](artdaq::Fragment::fragment_id_t b, artdaq::Fragment::fragment_id_t c) {
+			std::vector<int64_t> d; // [0] is a marker
+			for(size_t i = 1; i < timestamps[b].size(); ++i) d.push_back(int64_t(timestamps[b][i] - timestamps[c][i]));
+			return d;
+		};
+		auto nJumps = [&](const std::vector<int64_t>& d) {
+			size_t n = 0;
+			for(size_t i = 1; i < d.size(); ++i) if(std::abs(d[i] - d[i-1]) > maxStep) ++n;
+			return n;
+		};
+		auto isOff = [&](const std::vector<int64_t>& d) { return nJumps(d) > 0 || std::abs(d[d.size() / 2]) > maxApart; };
+		// reference: fewest sisters it is off from (same trigger count only)
 		artdaq::Fragment::fragment_id_t ref = withData[0];
-		size_t refAgree = 0;
+		size_t refOff = SIZE_MAX, refSame = 0;
 		for(auto b : withData) {
-			size_t nAgree = 0;
-			for(auto c : withData) if(apart(first(b), first(c)) <= maxApart) ++nAgree; // counts b itself
-			if(nAgree > refAgree) { ref = b; refAgree = nAgree; }
+			size_t nOff = 0, nSame = 0;
+			for(auto c : withData)
+				if(c != b && timestamps[c].size() == timestamps[b].size()) { ++nSame; if(isOff(diffs(b, c))) ++nOff; }
+			if(nSame >= 2 && nOff < refOff) { ref = b; refOff = nOff; refSame = nSame; }
 		}
-		if(refAgree < 2) return shifted; // no two boards on one clock: nothing to put the others onto
+		if(refSame < 2 || 2 * refOff >= refSame) return shifted; // no board most sisters agree with
 		const auto& tRef = timestamps[ref];
 		for(auto b : withData) {
+			if(b == ref) continue;
 			auto& t = timestamps[b];
-			if(apart(first(b), first(ref)) <= maxApart) continue;
 			if(t.size() != tRef.size()) {
-				printf("TRB3 board %d: clock %lld ticks off board %d's, but %zu vs %zu triggers: not moved\n", b, (long long)int64_t(first(b) - first(ref)), ref, t.size() - 1, tRef.size() - 1);
+				if(std::abs(int64_t(t[1] - tRef[1])) > maxApart)
+					printf("TRB3 board %d: clock off board %d's, but %zu vs %zu triggers: not moved\n", b, ref, t.size() - 1, tRef.size() - 1);
 				continue;
+			}
+			auto d = diffs(b, ref);
+			if(!isOff(d)) continue;
+			// pieces between jumps: [begin, end) in d (d[k] belongs to t[k+1])
+			std::vector<std::pair<size_t, size_t> > pieces;
+			for(size_t begin = 0; begin < d.size(); ) {
+				size_t end = begin + 1;
+				while(end < d.size() && std::abs(d[end] - d[end-1]) <= maxStep) ++end;
+				pieces.push_back({begin, end});
+				begin = end;
 			}
 			size_t nGaps = 0, nAgree = 0;
 			for(size_t i = 2; i < t.size(); ++i) {
+				if(std::abs(d[i-1] - d[i-2]) > maxStep) continue; // the jumps themselves
 				const int64_t gap = int64_t(t[i] - t[i-1]), gapRef = int64_t(tRef[i] - tRef[i-1]);
 				++nGaps;
 				if(std::abs(gap - gapRef) <= 200 + std::abs(gapRef) / 100000) ++nAgree;
 			}
 			if(nAgree < 0.9 * nGaps) {
-				printf("TRB3 board %d: clock %lld ticks off board %d's, gaps agree in only %zu of %zu: not moved\n", b, (long long)int64_t(first(b) - first(ref)), ref, nAgree, nGaps);
+				printf("TRB3 board %d: %zu clock jumps vs board %d, but gaps agree in only %zu of %zu: not moved\n", b, pieces.size() - 1, ref, nAgree, nGaps);
 				continue;
 			}
-			std::vector<int64_t> offsets;
-			for(size_t i = 1; i < t.size(); ++i) offsets.push_back(int64_t(t[i] - tRef[i]));
-			std::nth_element(offsets.begin(), offsets.begin() + offsets.size() / 2, offsets.end());
-			const int64_t offset = offsets[offsets.size() / 2];
-			for(size_t i = 1; i < t.size(); ++i) t[i] -= uint64_t(offset);
-			printf("TRB3 board %d: clock %lld ticks off board %d's (gaps agree in %zu of %zu), put onto board %d's clock\n", b, (long long)offset, ref, nAgree, nGaps, ref);
+			auto median = [&](size_t begin, size_t end) {
+				std::vector<int64_t> v(d.begin() + begin, d.begin() + end);
+				std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+				return v[v.size() / 2];
+			};
+			// the board's own offset: the longest piece on the sister's clock, else none (0)
+			int64_t own = 0;
+			size_t ownLength = 0;
+			for(auto [begin, end] : pieces) {
+				const int64_t m = median(begin, end);
+				if(std::abs(m) <= maxApart && end - begin > ownLength) { own = m; ownLength = end - begin; }
+			}
+			size_t nMoved = 0;
+			for(auto [begin, end] : pieces) {
+				const int64_t step = median(begin, end) - own;
+				if(std::abs(step) <= maxStep) continue;
+				for(size_t k = begin; k < end; ++k) t[k+1] -= uint64_t(step);
+				printf("TRB3 board %d: triggers %zu-%zu moved by %lld ticks back onto its clock (vs board %d)\n", b, begin + 1, end, (long long)-step, ref);
+				++nMoved;
+			}
+			if(nMoved == 0) continue;
+			printf("TRB3 board %d: clock jumped %zu times vs board %d (gaps agree in %zu of %zu), %zu pieces moved\n", b, pieces.size() - 1, ref, nAgree, nGaps, nMoved);
 			shifted.push_back(b);
 		}
 		return shifted;
