@@ -24,7 +24,8 @@
    <version ClassVersion="10" checksum="1973766123"/>
   </class>
   <class name="std::vector<emph::dq::BoardSync>" />
-  <class name="emph::dq::EventSync"  ClassVersion="10" >
+  <class name="emph::dq::EventSync"  ClassVersion="11" >
+   <version ClassVersion="11" checksum="2757661327"/>
    <version ClassVersion="10" checksum="57616967"/>
   </class>
   <class name="art::Wrapper<emph::dq::EventQuality>" />
