@@ -63,7 +63,7 @@ namespace dq {
       kTRB3ClockShifted    = 1 << 14, ///< a TRB3 board's timestamps sat a constant offset from its sister TRB3 boards' (same triggers; e.g. 2598 s91 board 104: -2.75e12 ticks, wrapped below zero); put onto the sister's clock
       // not this subrun's spill (bit added later): no CAEN data here but TRB3 data, which after a beamless spill are the next
       // spill's (DAQ misfiling; the next subrun takes them, kTRB3FromNeighbour): these events repeat the next subrun's TRB3 data
-      kNoCAENSpill         = 1 << 15  ///< CAEN boards (almost) empty while the TRB3 boards hold a spill: TRB3 data most likely the next subrun's; SSD-from-run not used; skip these events (duplicates)
+      kNoCAENSpill         = 1 << 15  ///< CAEN boards (almost) empty while the TRB3 boards hold a spill: TRB3 data most likely the next subrun's; SSD-from-run not used; no events written (they would repeat the next subrun's spill)
     };
     static constexpr uint32_t kLossFlags = kCAENResetUnpinned | kTRB3Missing | kBoardDropped | kSSDNotSynced; ///< kSSDTimestampMasked keeps the events (degraded, not lost)
 

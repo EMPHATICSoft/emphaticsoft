@@ -1817,11 +1817,23 @@ namespace rawdata {
 				}
 			}
 
+			// not this subrun's spill (kNoCAENSpill): its TRB3 data are the next spill's, which the next subrun
+			// builds complete (CAEN + its SSD file + these TRB3 data, kTRB3FromNeighbour); no events here, the
+			// subrun with its SyncQuality only
+			if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kNoCAENSpill)) {
+				std::cout << "No CAEN spill: " << eventStack.size() << " events not written (duplicates of the next subrun's spill)" << std::endl;
+				eventStack.clear();
+			}
+
 			std::cout << "Sorting event stack" << std::endl;
 			// Sorting in reverse so that we can pop events off the end
 			std::sort(eventStack.begin(), eventStack.end(), std::greater<>());
 
 			fIsFirst = false;
+			if(eventStack.empty() && fSyncQuality.hasFlag(emph::dq::SyncQuality::kNoCAENSpill)) {
+				outE = nullptr; // run and subrun only; the next call ends the input
+				return true;
+			}
 		}
 
 		// Now with our event stack, we can pack events
