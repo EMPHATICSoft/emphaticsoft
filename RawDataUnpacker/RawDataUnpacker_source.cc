@@ -669,8 +669,8 @@ namespace rawdata {
 		// only slowly (offset + few-ppm drift). A board whose clock steps mid-spill (2598 s91 board 104: right for 546
 		// triggers, then from trigger 547 on -2 748 786 050 041 ticks, below zero, so its uint64 times wrap to ~1.8e19, where a double
 		// resolves only 2048 ns and the seed fails) is found as a jump of that difference against its sisters; each
-		// piece after a jump is moved back to the board's own offset (the piece within 1 s of the sister's clock),
-		// or onto the sister's clock if no piece is. Needs >= 3 boards with data (the reference is the board with
+		// jump is taken out where it happens, so the board's clock runs on (a board off from the start is put onto
+		// the sister's clock). Needs >= 3 boards with data (the reference is the board with
 		// the fewest jumps against the others), the same number of triggers, and gaps equal within 200 ns + 10 ppm
 		// in >= 90 % of them. Everything in integers: the offsets can be ~1e19.
 		std::vector<artdaq::Fragment::fragment_id_t> shifted;
@@ -735,23 +735,28 @@ namespace rawdata {
 				std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
 				return v[v.size() / 2];
 			};
-			// the board's own offset: the longest piece on the sister's clock, else none (0)
-			int64_t own = 0;
-			size_t ownLength = 0;
-			for(auto [begin, end] : pieces) {
-				const int64_t m = median(begin, end);
-				if(std::abs(m) <= maxApart && end - begin > ownLength) { own = m; ownLength = end - begin; }
-			}
+			// each jump measured where it happens (10 triggers on each side), so the board's clock runs on without a
+			// break; a median over whole pieces would leave their relative drift (2598 s91: 1280 ticks) at the jump
 			size_t nMoved = 0;
-			for(auto [begin, end] : pieces) {
-				const int64_t step = median(begin, end) - own;
-				if(std::abs(step) <= maxStep) continue;
-				for(size_t k = begin; k < end; ++k) t[k+1] -= uint64_t(step);
-				printf("TRB3 board %d: triggers %zu-%zu moved by %lld ticks back onto its clock (vs board %d)\n", b, begin + 1, end, (long long)-step, ref);
+			int64_t total = 0; // sum of the jumps so far
+			for(size_t ipiece = 1; ipiece < pieces.size(); ++ipiece) {
+				auto [begin, end] = pieces[ipiece];
+				const size_t prevBegin = pieces[ipiece-1].first;
+				const int64_t step = median(begin, std::min(end, begin + 10)) - median(std::max(prevBegin, begin - std::min<size_t>(begin, 10)), begin);
+				total += step;
+				for(size_t k = begin; k < end; ++k) { t[k+1] -= uint64_t(total); d[k] -= total; }
+				printf("TRB3 board %d: clock jumped %lld ticks at trigger %zu (vs board %d), triggers %zu-%zu moved back\n", b, (long long)step, begin + 1, ref, begin + 1, end);
+				++nMoved;
+			}
+			// off from the start (no piece on the sister's clock): onto the sister's clock
+			const int64_t rest = median(0, d.size());
+			if(std::abs(rest) > maxApart) {
+				for(size_t k = 0; k < d.size(); ++k) t[k+1] -= uint64_t(rest);
+				printf("TRB3 board %d: clock %lld ticks off board %d's, put onto it\n", b, (long long)rest, ref);
 				++nMoved;
 			}
 			if(nMoved == 0) continue;
-			printf("TRB3 board %d: clock jumped %zu times vs board %d (gaps agree in %zu of %zu), %zu pieces moved\n", b, pieces.size() - 1, ref, nAgree, nGaps, nMoved);
+			printf("TRB3 board %d: %zu clock jumps vs board %d repaired (gaps agree in %zu of %zu)\n", b, pieces.size() - 1, ref, nAgree, nGaps);
 			shifted.push_back(b);
 		}
 		return shifted;
