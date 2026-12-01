@@ -226,6 +226,7 @@ namespace ssd {
 
       // Fix: per board, the previous and next subrun files too (empty if missing), through the ring buffer.
       boardBuffers_.clear();
+      boardBufferSubs_.clear();
       for (unsigned int station = 0; station < stationNames_.size(); station++)
 	{
 	  const std::string& name = stationNames_[station];
@@ -235,6 +236,7 @@ namespace ssd {
 	  for (int d = -1; d <= 1; d++)
 	    {
 	      const int s = curSub + d;
+	      boardBufferSubs_[name].push_back(s);
 	      if (!cache.count(s))
 		{
 		  std::string b;
@@ -334,6 +336,66 @@ namespace ssd {
 	      cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name
 		   << " counter offset " << off << " (" << matched << " of " << compared << " trigger gaps match " << ref << ")" << endl;
 	  }
+
+	// Drift fix (low-rate Phase 1b runs 1014-1022): some boards' file numbering runs ahead of or behind FER0's by several
+	// files (1014 file 7: FER0 triggers 1236-1517, FER1 687-892, FER2 1854-2313), more than the N-1..N+1 files read above.
+	// A board is drifted when its own file has >= 20 triggers, under half of them in FER0's range, and no verified counter
+	// offset explains it. Its files up to kDriftSearch away are searched; those holding triggers in FER0's range (and the
+	// files between, so the High BCO carry runs file by file) replace its buffers, and the offset is checked again.
+	const int curSub = atoi(subrunNumber_.c_str());
+	for (unsigned int s = 1; s < stationNames_.size(); s++)
+	  {
+	    const std::string& name = stationNames_[s];
+	    uint64_t f = 0, l = 0;
+	    if (!triggerRange(stationBuffers_[name], f, l) || l - f < 20)
+	      continue;
+	    const int64_t in = std::min<int64_t>(l, refLastTrigger_) - std::max<int64_t>(f, refFirstTrigger_);
+	    if (in > 0 && 2 * in >= (int64_t)(l - f))
+	      continue;
+	    if (counterOffset_.count(name) && counterOffset_[name] != 0)
+	      continue;  // a verified constant counter offset (findCounterOffset only returns non-zero offsets that pass)
+	    std::map<int,std::string> found;
+	    int lo = curSub - 1, hi = curSub + 1;
+	    bool covered = false;
+	    for (int d = -kDriftSearch; d <= kDriftSearch; d++)
+	      {
+		const int sub = curSub + d;
+		if (sub < 1)
+		  continue;
+		std::string b;
+		for (const std::string& file : findStationFiles(name, std::to_string(sub)))
+		  {
+		    ifstream fin(file.c_str(), ios::binary);
+		    b.append(std::istreambuf_iterator<char>(fin), std::istreambuf_iterator<char>());
+		  }
+		found[sub] = b;
+		uint64_t bf = 0, bl = 0;
+		if (triggerRange(b, bf, bl) && std::min<uint64_t>(bl, refLastTrigger_) >= std::max<uint64_t>(bf, refFirstTrigger_))
+		  { lo = std::min(lo, sub); hi = std::max(hi, sub); covered = true; }
+	      }
+	    if (!covered || (lo == curSub - 1 && hi == curSub + 1))
+	      {
+		cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name << " drifted: own file triggers "
+		     << f << "-" << l << (covered ? ", covered by files N-1..N+1 (already read)" : ", no file within " + std::to_string(kDriftSearch) + " subruns covers " + ref + "'s range") << endl;
+		continue;
+	      }
+	    boardBuffers_[name].clear();
+	    boardBufferSubs_[name].clear();
+	    std::map<uint64_t,uint32_t> boardTimes;
+	    for (int sub = lo; sub <= hi; sub++)
+	      {
+		boardBuffers_[name].push_back(found[sub]);
+		boardBufferSubs_[name].push_back(sub);
+		triggerTimes(found[sub], boardTimes);
+	      }
+	    const unsigned boardScale = (name == "FER2" || name == "FER3" || name == "FER4") ? 2 : 1;
+	    unsigned matched = 0, compared = 0;
+	    const int64_t off = findCounterOffset(refTimes, 1, boardTimes, boardScale, matched, compared);
+	    counterOffset_[name] = off;
+	    cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name << " drifted: own file triggers "
+		 << f << "-" << l << "; files " << lo << "-" << hi << " read, counter offset " << off << " (" << matched << " of " << compared
+		 << " trigger gaps match " << ref << ")" << endl;
+	  }
       }
     
       for (map<string, string>::iterator buffer = stationBuffers_.begin(); buffer != stationBuffers_.end(); buffer++)
@@ -388,7 +450,7 @@ namespace ssd {
 	      for (size_t ib = 0; ib < boardBufs.size(); ++ib) {
 	      const std::string& data = boardBufs[ib];
 	      // Timestamp fix: subrun of this buffer ({previous, current, next}) and the High BCO bits it starts with.
-	      const int fileSub = atoi(subrunNumber_.c_str()) + (int)ib - 1;
+	      const int fileSub = boardBufferSubs_[stationName][ib];
 	      uint64_t highBco = 0;
 	      {
 		std::map<int,uint64_t>& ends = highBcoEnd_[stationName];

@@ -49,6 +49,8 @@ namespace ssd {
       // so each board's previous and next subrun files are read too.
       std::string                                     dir_;
       std::map<std::string,std::vector<std::string> > boardBuffers_;   // per board: {previous, current, next} subrun data
+      std::map<std::string,std::vector<int> >         boardBufferSubs_; // per board: subrun file number of each boardBuffers_ entry
+      static const int                                kDriftSearch = 8;  // drifted boards: files searched up to +-8 subruns away
       // Timestamp fix (2026-11-24): per board, the High BCO bits at the end of each parsed subrun file. FER0/FER1 send a
       // High BCO word only when those bits change, so most files have none; each file starts from the previous file's bits.
       std::map<std::string,std::map<int,uint64_t> > highBcoEnd_;
