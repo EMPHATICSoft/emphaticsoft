@@ -932,6 +932,18 @@ namespace rawdata {
 			}
 			printf("SSD from run: %zu SSD files of run %d, %zu events\n", files.size(), fRun, runEvents.size());
 			const double beamGap = 1e9 / fBCOx; // ticks
+			// High BCO glitches: in late files of runs 1014 and 1022 some events seen only by FER1-3 carry a High BCO
+			// one off from FER0's, i.e. exactly 2^32 ticks (644.2 s) late or early (Run1022_37.dat: 11 events). Cutting
+			// at them would split a spill; an event whose step from the previous one is +-2^32 plus less than a beam gap
+			// is put back here (fixSSDTimestamps masks the same events in the chosen piece: kMaskedSSDTime).
+			const int64_t highBCOStep = int64_t(1) << 32;
+			size_t nUnwrapped = 0;
+			for(size_t i = 1; i < runEvents.size(); ++i) {
+				const int64_t step = int64_t(runEvents[i].time - runEvents[i-1].time);
+				for(int64_t w : {highBCOStep, -highBCOStep})
+					if(step - w >= 0 && step - w < beamGap) { runEvents[i].time = uint64_t(int64_t(runEvents[i].time) - w); ++nUnwrapped; break; }
+			}
+			if(nUnwrapped > 0) printf("SSD from run: %zu events with a High BCO step of +-2^32 ticks put back\n", nUnwrapped);
 			std::vector<std::pair<size_t, size_t> > pieces; // [begin, end) in runEvents
 			for(size_t begin = 0; begin < runEvents.size(); ) {
 				size_t end = begin + 1;
