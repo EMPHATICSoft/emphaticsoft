@@ -676,9 +676,16 @@ namespace rawdata {
 		// back in two steps:
 		//  - coarse: the readout PC's clock (fragment metadata) runs through the reset; the block's
 		//    median (host time - timestamp) against the clean block's gives the shift to ~1 ms;
-		//  - fine: against the SSDs (they never reset): line SSD = p0 + p1 * CAEN from the clean
-		//    block, then the densest 2 us window of (SSD - predicted) within +-3 ms per block.
-		// Blocks that don't anchor to the SSDs keep the coarse shift. Spills without resets are
+		//  - fine: first against a CAEN board without resets (the anchor: the one with most events;
+		//    same trigger, ~10 ns agreement, an entry for nearly every trigger): line anchor = p0 + p1 *
+		//    CAEN from the clean block, then per block the densest 100 ns window of (anchor - predicted)
+		//    within +-3 ms, accepted only if it is clearly better than any other offset (a block of one
+		//    or two events can fit anywhere among the anchor's triggers), searched within +-20 ms (the readout
+		//    PC stamps fragments when it reads them, so the host-clock placement can be off by more than 1 ms);
+		//    if every CAEN board resets, the TRB3 board with most fragments the same way (own clock, line
+		//    fitted; skipped when under half the clean block finds a partner, e.g. misfiled TRB3); then blocks
+		//    still unplaced against the SSDs (they never reset either): 2 us window within +-3 ms.
+		// Blocks that anchor to neither keep the coarse shift. Spills without resets are
 		// unchanged. The first timestamp of a spill is always 0 (a marker, skipped in the matching).
 		const uint64_t wrap = (uint64_t(1) << 31) * 8;
 		const uint64_t maxBackStep = 10000000000ULL; // 10 s in ns
@@ -688,6 +695,50 @@ namespace rawdata {
 		if(fReadSSDData)
 			for(size_t index = 1; index < fSSDRawDigits.size(); ++index)
 				ssdTimes.push_back(std::round(fBCOx * fSSDRawDigits[index].first));
+
+		// anchor for the fine step: the CAEN board without resets with most events (times unwrapped); if every CAEN
+		// board resets, the TRB3 board with most fragments (own clock, line fitted); blocks still unplaced then go to
+		// the SSDs. Chosen here only: the sync's grandfather (determineGrandfather, after this repair) is unchanged.
+		auto countResets = [&](artdaq::Fragment::fragment_id_t id) {
+			const auto& c = fCAENEventCounter[id];
+			size_t n = 0;
+			for(size_t index = 2; index < c.size(); ++index)
+				if(c[index] < c[index-1] && !(c[index-1] > 0xFFFF00 && c[index] < 0x100)) ++n;
+			return n;
+		};
+		artdaq::Fragment::fragment_id_t anchorId = 0;
+		bool haveAnchor = false;
+		{
+			size_t most = 1;
+			for(auto id : fCAENFragIds)
+				if(fCAENEventCounter[id].size() == fFragTimestamps[id].size() && countResets(id) == 0 && fFragTimestamps[id].size() > most) {
+					most = fFragTimestamps[id].size(); anchorId = id; haveAnchor = true;
+				}
+		}
+		std::vector<int64_t> anchorTimes;
+		if(haveAnchor) {
+			const auto& a = fFragTimestamps[anchorId];
+			for(size_t index = 1; index < a.size(); ++index) // index 0: the spill's marker
+				anchorTimes.push_back(int64_t(a[index]));
+			uint64_t addW = 0; // unwrap (as below for each block)
+			for(size_t k = 1; k < anchorTimes.size(); ++k) {
+				if(uint64_t(anchorTimes[k]) + addW + maxBackStep < uint64_t(anchorTimes[k-1])) addW += wrap;
+				anchorTimes[k] += int64_t(addW);
+			}
+			std::sort(anchorTimes.begin(), anchorTimes.end());
+		}
+		artdaq::Fragment::fragment_id_t trb3AnchorId = 0;
+		std::vector<int64_t> trb3AnchorTimes;
+		if(!haveAnchor) {
+			size_t most = 0;
+			for(auto id : fTRB3FragIds)
+				if(fFragTimestamps.count(id) && fFragTimestamps[id].size() > most) { most = fFragTimestamps[id].size(); trb3AnchorId = id; }
+			if(fFragTimestamps.count(trb3AnchorId) && fFragTimestamps[trb3AnchorId].size() > 1) {
+				const auto& t = fFragTimestamps[trb3AnchorId];
+				for(size_t index = 1; index < t.size(); ++index) trb3AnchorTimes.push_back(int64_t(t[index]));
+				std::sort(trb3AnchorTimes.begin(), trb3AnchorTimes.end());
+			}
+		}
 
 		for(auto fragId : fCAENFragIds) {
 			auto& ts = fFragTimestamps[fragId];
@@ -742,38 +793,78 @@ namespace rawdata {
 					ts[index] = uint64_t(int64_t(ts[index]) + shift);
 			}
 
-			// fine: SSDs, line SSD = p0 + p1 * CAEN from the clean block
-			size_t N_fine = 0, N_matched = 0;
-			std::vector<bool> isPinned(N_blocks, false); // block placed by the SSDs (the clean block counts as placed)
+			// fine: first the anchor CAEN board, then the SSDs; line ref = p0 + p1 * CAEN from the clean block
+			size_t N_fine = 0, N_matched = 0, N_fineAnchor = 0, N_whole = 0;
+			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor or the SSDs (the clean block counts as placed)
 			isPinned[0] = true;
-			if(ssdTimes.size() >= 20) {
+			auto pinBlocks = [&](const std::vector<int64_t>& ref, double window, bool needUnique, double search) {
+				size_t pinned = 0;
+				if(ref.size() < 20) return pinned;
 				std::vector<int64_t> clean(ts.begin() + blockStart[0], ts.begin() + blockStart[1]);
 				std::vector<int64_t> cleanCalibrate(clean.begin(), clean.begin() + std::min<size_t>(clean.size(), 400));
-				std::vector<int64_t> dt = calcDifferences<int64_t>(ssdTimes, cleanCalibrate);
+				std::vector<int64_t> dt = calcDifferences<int64_t>(ref, cleanCalibrate);
 				auto [N_occur, timeOffset] = findOffset(dt, 2500);
 				double p0 = timeOffset, p1 = 1;
 				for(double matchWindow : {5e3, 1e3, 300.0}) {
-					std::vector<double> fitCAEN, fitSSD;
+					std::vector<double> fitCAEN, fitRef;
 					for(auto time : clean) {
 						double predicted = p0 + p1 * time;
-						size_t above = std::lower_bound(ssdTimes.begin(), ssdTimes.end(), predicted) - ssdTimes.begin();
-						above = std::min(std::max(above, size_t(1)), ssdTimes.size() - 1);
-						size_t nearest = (std::abs(ssdTimes[above-1] - predicted) < std::abs(ssdTimes[above] - predicted)) ? above - 1 : above;
-						if(std::abs(ssdTimes[nearest] - predicted) < matchWindow) {
+						size_t above = std::lower_bound(ref.begin(), ref.end(), predicted) - ref.begin();
+						above = std::min(std::max(above, size_t(1)), ref.size() - 1);
+						size_t nearest = (std::abs(ref[above-1] - predicted) < std::abs(ref[above] - predicted)) ? above - 1 : above;
+						if(std::abs(ref[nearest] - predicted) < matchWindow) {
 							fitCAEN.push_back(time);
-							fitSSD.push_back(ssdTimes[nearest]);
+							fitRef.push_back(ref[nearest]);
 						}
 					}
-					if(fitCAEN.size() > 2) fitLine(fitCAEN, fitSSD, p0, p1);
+					if(fitCAEN.size() > 2) fitLine(fitCAEN, fitRef, p0, p1);
+					// a dense anchor (CAEN, TRB3) must hold a partner for at least half the clean block's events
+					if(needUnique && matchWindow == 300.0 && fitCAEN.size() * 2 < clean.size()) return pinned;
 				}
-
+				// whole-spill histogram (dense anchors): blocks of >= 4 events, their first 20 events against every anchor
+				// entry; the best bin must hold >= 4 and twice the next best (smaller blocks: the windowed search below)
+				if(needUnique)
+					for(size_t iblock = 1; iblock < N_blocks; ++iblock) {
+						size_t N_block = blockStart[iblock+1] - blockStart[iblock];
+						if(isPinned[iblock] || N_block < 4) continue;
+						std::vector<double> diffs;
+						for(size_t index = blockStart[iblock]; index < blockStart[iblock] + std::min<size_t>(N_block, 20); ++index) {
+							double predicted = p0 + p1 * ts[index];
+							for(auto r : ref) diffs.push_back(r - predicted);
+						}
+						std::sort(diffs.begin(), diffs.end());
+						size_t bestCount = 0, bestStart = 0;
+						for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
+							if(j < k) j = k;
+							while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
+							if(j - k > bestCount) { bestCount = j - k; bestStart = k; }
+						}
+						if(bestCount < 4) continue;
+						size_t second = 0;
+						for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
+							if(j < k) j = k;
+							while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
+							if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
+						}
+						if(second * 2 > bestCount) continue;
+						double shift = 0;
+						for(size_t k = bestStart; k < bestStart + bestCount; ++k) shift += diffs[k];
+						shift /= bestCount;
+						for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
+							ts[index] = uint64_t(int64_t(ts[index]) + std::llround(shift / p1));
+						++pinned;
+						++N_whole;
+						N_matched += bestCount;
+						isPinned[iblock] = true;
+					}
 				for(size_t iblock = 1; iblock < N_blocks; ++iblock) {
-					// SSD - predicted within +-3 ms, densest 2 us window
+					if(isPinned[iblock]) continue;
+					// ref - predicted within +-search (the host-clock placement), densest window
 					std::vector<double> diffs;
 					for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
 						double predicted = p0 + p1 * ts[index];
-						auto first = std::lower_bound(ssdTimes.begin(), ssdTimes.end(), predicted - 3e6);
-						auto last = std::upper_bound(ssdTimes.begin(), ssdTimes.end(), predicted + 3e6);
+						auto first = std::lower_bound(ref.begin(), ref.end(), predicted - search);
+						auto last = std::upper_bound(ref.begin(), ref.end(), predicted + search);
 						for(auto it = first; it != last; ++it) diffs.push_back(*it - predicted);
 					}
 					if(diffs.empty()) continue;
@@ -781,21 +872,38 @@ namespace rawdata {
 					size_t bestCount = 0, bestStart = 0;
 					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
 						if(j < k) j = k;
-						while(j < diffs.size() && diffs[j] - diffs[k] <= 2000) ++j;
+						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
 						if(j - k > bestCount) { bestCount = j - k; bestStart = k; }
 					}
 					size_t N_block = blockStart[iblock+1] - blockStart[iblock];
 					if(bestCount < std::min<size_t>(3, N_block)) continue;
+					if(needUnique) {
+						// the best window must hold at least two events and beat every window more than 2 windows away
+						if(bestCount < 2) continue;
+						size_t second = 0;
+						for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
+							if(j < k) j = k;
+							while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
+							if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
+						}
+						if(second * 2 > bestCount) continue;
+					}
 					double fine = 0;
 					for(size_t k = bestStart; k < bestStart + bestCount; ++k) fine += diffs[k];
 					fine /= bestCount;
 					for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
 						ts[index] = uint64_t(int64_t(ts[index]) + std::llround(fine / p1));
-					++N_fine;
+					++pinned;
 					N_matched += bestCount;
 					isPinned[iblock] = true;
 				}
-			}
+				return pinned;
+			};
+			// order (user): a CAEN board without resets; if every CAEN board resets, the TRB3; then the SSDs for blocks still unplaced
+			size_t N_fineTRB3 = 0;
+			if(haveAnchor && anchorId != fragId) N_fineAnchor = pinBlocks(anchorTimes, 100, true, 20e6);
+			else N_fineTRB3 = pinBlocks(trb3AnchorTimes, 100, true, 20e6);
+			N_fine = N_fineAnchor + N_fineTRB3 + pinBlocks(ssdTimes, 2000, false, 3e6);
 
 			// suspect spans for the events' sync record: the gap at each reset (the board lost triggers
 			// there), and every block placed by the readout PC clock only (+-1 ms)
@@ -812,7 +920,9 @@ namespace rawdata {
 					fSuspectSpans[fragId].push_back({blockMin - coarseUncertainty, blockMax + coarseUncertainty, emph::dq::EventSync::kCAENUnpinned});
 			}
 			std::cout << "CAEN board " << fragId << ": " << N_blocks - 1 << " board resets repaired (host clock), "
-			          << N_fine << " blocks fixed to the SSDs (" << N_matched << " events)" << std::endl;
+			          << N_fine << " blocks fixed (" << N_fineAnchor << " to CAEN board " << (haveAnchor && anchorId != fragId ? std::to_string(anchorId) : std::string("-"))
+			          << ", " << N_fineTRB3 << " to TRB3 board " << (trb3AnchorTimes.empty() ? std::string("-") : std::to_string(trb3AnchorId))
+			          << ", " << N_fine - N_fineAnchor - N_fineTRB3 << " to the SSDs; " << N_whole << " by the whole-spill histogram; " << N_matched << " events)" << std::endl;
 			fSyncQuality.board(fragId).nResets = N_blocks - 1;
 			fSyncQuality.board(fragId).nUnpinned = N_blocks - 1 - N_fine;
 			fSyncQuality.flags |= emph::dq::SyncQuality::kCAENReset;
