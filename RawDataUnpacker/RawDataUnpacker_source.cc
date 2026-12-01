@@ -323,6 +323,7 @@ namespace rawdata {
     }
     std::cout << "TRB3: reading the " << neighbour.label << " file " << neighbour.fileName << std::endl;
     readTRB3Containers(*events, neighbour.digits, neighbour.timestamps, neighbour.boards);
+    neighbour.shifted = fixTRB3Timestamps(neighbour.timestamps, neighbour.boards);
     return !neighbour.boards.empty();
   }
 
@@ -662,6 +663,57 @@ namespace rawdata {
 		}
 		return isJittery;
 	}
+	std::vector<artdaq::Fragment::fragment_id_t> Unpacker::fixTRB3Timestamps(std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
+									     const std::vector<artdaq::Fragment::fragment_id_t>& boards) {
+		// The TRB3 boards record the same triggers. A board whose clock sits a constant offset away from its sisters'
+		// (2598 s91 board 104: -2 748 786 063 477 ticks, below zero, so its uint64 times wrap to ~1.8e19, where a double
+		// resolves only 2048 ns and the seed fails) is put onto the clock of the sister that most boards agree with:
+		// same number of triggers, gaps equal within 200 ns + 10 ppm in at least 90 % of them; the median offset
+		// (integer, wrapping) is subtracted. Everything in integers: the offset can be ~1e19.
+		std::vector<artdaq::Fragment::fragment_id_t> shifted;
+		const int64_t maxApart = 1000000000; // first triggers of one spill's boards are within 1 s
+		auto first = [&](artdaq::Fragment::fragment_id_t b) { return timestamps[b][1]; }; // [0] is a marker
+		auto apart = [](uint64_t a, uint64_t b) { return std::abs(int64_t(a - b)); };
+		std::vector<artdaq::Fragment::fragment_id_t> withData;
+		for(auto b : boards) if(timestamps.count(b) && timestamps[b].size() > 2) withData.push_back(b);
+		if(withData.size() < 2) return shifted;
+		artdaq::Fragment::fragment_id_t ref = withData[0];
+		size_t refAgree = 0;
+		for(auto b : withData) {
+			size_t nAgree = 0;
+			for(auto c : withData) if(apart(first(b), first(c)) <= maxApart) ++nAgree; // counts b itself
+			if(nAgree > refAgree) { ref = b; refAgree = nAgree; }
+		}
+		if(refAgree < 2) return shifted; // no two boards on one clock: nothing to put the others onto
+		const auto& tRef = timestamps[ref];
+		for(auto b : withData) {
+			auto& t = timestamps[b];
+			if(apart(first(b), first(ref)) <= maxApart) continue;
+			if(t.size() != tRef.size()) {
+				printf("TRB3 board %d: clock %lld ticks off board %d's, but %zu vs %zu triggers: not moved\n", b, (long long)int64_t(first(b) - first(ref)), ref, t.size() - 1, tRef.size() - 1);
+				continue;
+			}
+			size_t nGaps = 0, nAgree = 0;
+			for(size_t i = 2; i < t.size(); ++i) {
+				const int64_t gap = int64_t(t[i] - t[i-1]), gapRef = int64_t(tRef[i] - tRef[i-1]);
+				++nGaps;
+				if(std::abs(gap - gapRef) <= 200 + std::abs(gapRef) / 100000) ++nAgree;
+			}
+			if(nAgree < 0.9 * nGaps) {
+				printf("TRB3 board %d: clock %lld ticks off board %d's, gaps agree in only %zu of %zu: not moved\n", b, (long long)int64_t(first(b) - first(ref)), ref, nAgree, nGaps);
+				continue;
+			}
+			std::vector<int64_t> offsets;
+			for(size_t i = 1; i < t.size(); ++i) offsets.push_back(int64_t(t[i] - tRef[i]));
+			std::nth_element(offsets.begin(), offsets.begin() + offsets.size() / 2, offsets.end());
+			const int64_t offset = offsets[offsets.size() / 2];
+			for(size_t i = 1; i < t.size(); ++i) t[i] -= uint64_t(offset);
+			printf("TRB3 board %d: clock %lld ticks off board %d's (gaps agree in %zu of %zu), put onto board %d's clock\n", b, (long long)offset, ref, nAgree, nGaps, ref);
+			shifted.push_back(b);
+		}
+		return shifted;
+	}
+
 	bool Unpacker::fixCAENTimestamps() {
 		// The V1720 timestamps come from a 31-bit counter with 8 ns ticks, so they wrap every
 		// 2^31 * 8 ns = 17.18 s, which can fall inside a spill (e.g. run 2126 subrun 50: every
@@ -1030,7 +1082,19 @@ namespace rawdata {
 		// the board. The best piece that seeds, with the SSD events from 2 s before it (the pre-beam trigger) to
 		// 1 s after it, replaces this subrun's SSD events, which are then seeded as usual. Timestamps are read
 		// first; only the chosen events keep their hits.
-		if(fReadSSDData && fSSDFromRun && (ssdTimes.empty() || !found)) {
+		// No CAEN data in this spill but a spill of TRB3 data (2159 s13, 2160 s27, 2163 s50: the subrun before is near-empty):
+		// after a beamless spill the DAQ files the next spill's TRB3 data here, and the next subrun takes them
+		// (kTRB3FromNeighbour). Their SSD events are the next subrun's own SSD file, so SSD-from-run would build
+		// the next subrun's spill a second time: not used here. "Almost empty": fewer CAEN triggers than 1 % of the TRB3's.
+		size_t nCAEN = 0, nTRB3 = 0;
+		for(auto fragId : fCAENFragIds) nCAEN = std::max(nCAEN, boardTimes(fragId).size());
+		for(auto fragId : fTRB3FragIds) nTRB3 = std::max(nTRB3, boardTimes(fragId).size());
+		const bool isNoCAENSpill = fReadCAENData && fReadTRB3Data && nTRB3 > 0 && 100 * nCAEN < nTRB3;
+		if(isNoCAENSpill) {
+			printf("No CAEN spill: %zu CAEN vs %zu TRB3 triggers; the TRB3 data are most likely the next subrun's (misfiled), SSD from run not used\n", nCAEN, nTRB3);
+			fSyncQuality.flags |= emph::dq::SyncQuality::kNoCAENSpill;
+		}
+		if(fReadSSDData && fSSDFromRun && !isNoCAENSpill && (ssdTimes.empty() || !found)) {
 			auto files = runSSDFiles();
 			struct RunEvent { uint64_t time; size_t file; size_t index; };
 			std::vector<RunEvent> runEvents;
@@ -1191,6 +1255,8 @@ namespace rawdata {
 				fSyncQuality.board(fragId).isSeeded = true;
 				fSyncQuality.board(fragId).fileOffset = neighbour.fileOffset;
 				fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3FromNeighbour;
+				if(std::find(neighbour.shifted.begin(), neighbour.shifted.end(), fragId) != neighbour.shifted.end())
+					fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ClockShifted;
 				if(isUnseeded)
 					unseededTRB3.erase(std::find(unseededTRB3.begin(), unseededTRB3.end(), fragId));
 			}
@@ -1518,6 +1584,9 @@ namespace rawdata {
 				std::cout << "CAEN timestamps wrapped (31 bit x 8 ns), unwrapped" << std::endl;
 				fSyncQuality.flags |= emph::dq::SyncQuality::kCAENWrapped;
 			}
+
+			if(fReadTRB3Data && !fixTRB3Timestamps(fFragTimestamps, fTRB3FragIds).empty())
+				fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ClockShifted;
 
 			if(!determineGrandfather())
 				std::cout << "Unable to determine grandfather clock" << std::endl;

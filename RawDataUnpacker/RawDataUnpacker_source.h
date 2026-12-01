@@ -71,6 +71,10 @@ namespace emph {
 
       bool    fixSSDTimestamps();
       bool    fixCAENTimestamps();
+      // TRB3 boards whose clock sits a constant offset from their sister TRB3 boards' (same triggers): put onto the
+      // sister's clock; returns the boards moved (kTRB3ClockShifted)
+      std::vector<artdaq::Fragment::fragment_id_t> fixTRB3Timestamps(std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
+								      const std::vector<artdaq::Fragment::fragment_id_t>& boards);
       bool    determineGrandfather();
       bool    seedTimeSync();
       void    dropUnsyncedBoards();
@@ -151,6 +155,7 @@ namespace emph {
 	std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::vector<emph::rawdata::TRB3RawDigit> > > digits;
 	std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> > timestamps;
 	std::vector<artdaq::Fragment::fragment_id_t> boards;
+	std::vector<artdaq::Fragment::fragment_id_t> shifted; // boards put onto a sister's clock (fixTRB3Timestamps)
       };
       std::vector<TRB3Neighbour> fTRB3Neighbours;
 

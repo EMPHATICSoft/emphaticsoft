@@ -119,7 +119,7 @@ namespace dq {
   {
     static const char* names[] = {"CAENWrapped", "CAENReset", "TRB3FromNeighbour", "GrandfatherReplaced", "SeedFailed",
                                   "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked",
-                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage"};
+                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage", "TRB3ClockShifted", "NoCAENSpill"};
     o << "Sync status: flags 0x" << std::hex << s.flags << std::dec << " (";
     bool isFirst = true;
     for (size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) {
