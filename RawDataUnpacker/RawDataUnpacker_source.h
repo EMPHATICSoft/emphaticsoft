@@ -66,6 +66,7 @@ namespace emph {
 				 std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
 				 std::vector<artdaq::Fragment::fragment_id_t>& boards);
       bool    readNeighbourTRB3(size_t ineighbour);
+      std::vector<uint64_t> readNextCAENTimes(); // CAEN header times (ns, unwrapped, no marker) of the next file's board with most triggers
       void    makeTDiffHistos();
       void    makeDiffDiffHistos(artdaq::Fragment::fragment_id_t idA, artdaq::Fragment::fragment_id_t idB);
 

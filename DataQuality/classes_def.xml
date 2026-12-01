@@ -17,9 +17,14 @@
    <version ClassVersion="11" checksum="338245205"/>
    <version ClassVersion="10" checksum="4190508460"/>
   </class>
-  <class name="emph::dq::BoardSync"  ClassVersion="10" >
+  <class name="emph::dq::BoardSync"  ClassVersion="11" >
+   <version ClassVersion="11" checksum="10390766"/>
    <version ClassVersion="10" checksum="3354585829"/>
   </class>
+  <!-- version 10 files: fileOffset is now fileOffsetFrom (fileOffsetTo, new in 11, reads as 0) -->
+  <ioread sourceClass="emph::dq::BoardSync" version="[-10]" targetClass="emph::dq::BoardSync" source="int fileOffset" target="fileOffsetFrom">
+   <![CDATA[ fileOffsetFrom = onfile.fileOffset; ]]>
+  </ioread>
   <class name="emph::dq::SyncQuality"  ClassVersion="10" >
    <version ClassVersion="10" checksum="1973766123"/>
   </class>

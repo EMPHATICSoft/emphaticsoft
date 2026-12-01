@@ -21,7 +21,8 @@ namespace dq {
     ~BoardSync() {};
 
     uint32_t fragId;     ///< board (fragment id); the SSDs are 773
-    int32_t  fileOffset; ///< file its data came from: 0 own subrun, -1 previous, +1 next (misfiled TRB3); SSDs with kSSDFromRun: SSD file number of the chosen segment's first event minus the subrun
+    int32_t  fileOffsetFrom; ///< file this board's data in this subrun's events came from: 0 own subrun, -1 previous, +1 next (misfiled TRB3, kTRB3FromNeighbour); SSDs with kSSDFromRun: SSD file number of the chosen segment's first event minus the subrun (version 10: fileOffset)
+    int32_t  fileOffsetTo;   ///< subrun whose events use this board's data from this subrun's file: 0 this one, +1 next, -1 previous (kTRB3ToNeighbour; version 11)
     uint32_t nEvents;    ///< events in the spill (without the spill-start marker)
     uint32_t nMatched;   ///< events matched to the grandfather after calibration
     uint32_t nResets;    ///< mid-spill board resets (CAEN), repaired
@@ -61,9 +62,8 @@ namespace dq {
       kLowCoverage         = 1 << 13, ///< a synced readout (board or SSDs) has entries in fewer than minCoverage (default 50 %) of the grandfather's events (e.g. SSD recording only the start of each spill, 1022 s5-s24); per event see EventSync::missingDetectors
       // repaired (bit added later)
       kTRB3ClockShifted    = 1 << 14, ///< a TRB3 board's clock jumped against its sister TRB3 boards' (same triggers; e.g. 2598 s91 board 104 from trigger 547 on: -2.75e12 ticks, wrapped below zero); the pieces after the jumps moved back onto its own clock
-      // not this subrun's spill (bit added later): no CAEN data here but TRB3 data, which after a beamless spill are the next
-      // spill's (DAQ misfiling; the next subrun takes them, kTRB3FromNeighbour): these events repeat the next subrun's TRB3 data
-      kNoCAENSpill         = 1 << 15  ///< CAEN boards (almost) empty while the TRB3 boards hold a spill: TRB3 data most likely the next subrun's; SSD-from-run not used; no events written (they would repeat the next subrun's spill)
+      // moved (bit added later): this file's TRB3 data belong to the next subrun's spill (DAQ misfiling after a beamless spill)
+      kTRB3ToNeighbour     = 1 << 15  ///< no CAEN data in this spill, and this file's TRB3 data seed against the next file's CAEN: the next subrun uses them (there kTRB3FromNeighbour); here no events, flags = this bit only, missingDetectors = every detector, TRB3 boards fileOffsetTo = +1
     };
     static constexpr uint32_t kLossFlags = kCAENResetUnpinned | kTRB3Missing | kBoardDropped | kSSDNotSynced; ///< kSSDTimestampMasked keeps the events (degraded, not lost)
 

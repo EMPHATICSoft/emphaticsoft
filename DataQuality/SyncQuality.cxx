@@ -12,7 +12,8 @@ namespace dq {
 
   BoardSync::BoardSync() :
     fragId(0)
-    , fileOffset(0)
+    , fileOffsetFrom(0)
+    , fileOffsetTo(0)
     , nEvents(0)
     , nMatched(0)
     , nResets(0)
@@ -103,10 +104,11 @@ namespace dq {
   std::ostream& operator<< (std::ostream& o, const BoardSync& b)
   {
     o << "board " << b.fragId << " (detectors 0x" << std::hex << b.detectors << std::dec << "): " << b.nMatched << " of " << b.nEvents << " matched";
-    if (b.fileOffset != 0) {
-      if (b.fragId == 773) o << ", data from SSD file subrun " << (b.fileOffset > 0 ? "+" : "") << b.fileOffset;
-      else o << ", data from the " << (b.fileOffset < 0 ? "previous" : "next") << " file";
+    if (b.fileOffsetFrom != 0) {
+      if (b.fragId == 773) o << ", data from SSD file subrun " << (b.fileOffsetFrom > 0 ? "+" : "") << b.fileOffsetFrom;
+      else o << ", data from the " << (b.fileOffsetFrom < 0 ? "previous" : "next") << " file";
     }
+    if (b.fileOffsetTo != 0) o << ", data used by the " << (b.fileOffsetTo < 0 ? "previous" : "next") << " subrun";
     if (b.nResets > 0)     o << ", " << b.nResets << " resets (" << b.nUnpinned << " blocks unpinned)";
     if (!b.isSeeded)       o << ", not seeded";
     if (!b.isUsed)         o << ", LEFT OUT";
@@ -119,7 +121,7 @@ namespace dq {
   {
     static const char* names[] = {"CAENWrapped", "CAENReset", "TRB3FromNeighbour", "GrandfatherReplaced", "SeedFailed",
                                   "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked",
-                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage", "TRB3ClockShifted", "NoCAENSpill"};
+                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage", "TRB3ClockShifted", "TRB3ToNeighbour"};
     o << "Sync status: flags 0x" << std::hex << s.flags << std::dec << " (";
     bool isFirst = true;
     for (size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) {

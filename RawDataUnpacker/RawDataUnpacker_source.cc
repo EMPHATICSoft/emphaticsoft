@@ -327,6 +327,37 @@ namespace rawdata {
     return !neighbour.boards.empty();
   }
 
+  std::vector<uint64_t> Unpacker::readNextCAENTimes()
+  {
+    // header timestamps of the next art file's CAEN V1720 board with the most triggers, to check whether this
+    // file's TRB3 data are the next spill's (kTRB3ToNeighbour); unwrapped like fixCAENTimestamps (31 bit x 8 ns)
+    std::vector<uint64_t> best;
+    for (auto& neighbour : fTRB3Neighbours) {
+      if (neighbour.fileOffset != +1) continue;
+      std::unique_ptr<TFile> input_file{TFile::Open(neighbour.fileName.c_str())};
+      if (!input_file) { std::cerr << "CAEN: cannot open the next file " << neighbour.fileName << std::endl; return best; }
+      std::unique_ptr<TTree> events{input_file->Get<TTree>("Events")};
+      if (!events) return best;
+      auto V1720CFrag = readProduct<std::vector<artdaq::Fragment> >(*events, "artdaq::Fragments_daq_ContainerCAENV1720_DAQEventBuilder.");
+      if (!V1720CFrag) return best;
+      std::unordered_map<artdaq::Fragment::fragment_id_t, std::vector<uint64_t> > times;
+      for (const auto& cont : *V1720CFrag) {
+        artdaq::ContainerFragment contf(cont);
+        for (size_t ifrag = 0; ifrag < contf.block_count(); ++ifrag) times[cont.fragmentID()].push_back(contf.at(ifrag)->timestamp());
+      }
+      for (auto& [id, t] : times) if (t.size() > best.size()) best = t;
+      if (!best.empty()) best.erase(best.begin()); // spill-start marker
+      const uint64_t wrap = (uint64_t(1) << 31) * 8;
+      uint64_t add = 0;
+      for (size_t i = 1; i < best.size(); ++i) {
+        if (best[i] + add + 10000000000ULL < best[i-1]) add += wrap; // step back > 10 s: wrap
+        best[i] += add;
+      }
+      std::cout << "CAEN: " << best.size() << " triggers read from the next file " << neighbour.fileName << std::endl;
+    }
+    return best;
+  }
+
   /***************************************************************************/
 
   bool Unpacker::createDigitsFromArtdaqEvent()
@@ -1132,17 +1163,31 @@ namespace rawdata {
 		// first; only the chosen events keep their hits.
 		// No CAEN data in this spill but a spill of TRB3 data (2159 s13, 2160 s27, 2163 s50: the subrun before is near-empty):
 		// after a beamless spill the DAQ files the next spill's TRB3 data here, and the next subrun takes them
-		// (kTRB3FromNeighbour). Their SSD events are the next subrun's own SSD file, so SSD-from-run would build
-		// the next subrun's spill a second time: not used here. "Almost empty": fewer CAEN triggers than 1 % of the TRB3's.
+		// (kTRB3FromNeighbour). Checked here: this file's TRB3 board with most triggers is seeded against the next
+		// file's CAEN. If it seeds, the TRB3 data are the next spill's (kTRB3ToNeighbour): no SSD from run (it would
+		// take the next subrun's own SSD file and build that spill a second time), no events. If it doesn't, or there
+		// is no next file, nothing is assumed. "No CAEN data": fewer CAEN triggers than 1 % of the TRB3's.
 		size_t nCAEN = 0, nTRB3 = 0;
+		artdaq::Fragment::fragment_id_t trb3Most = 0;
 		for(auto fragId : fCAENFragIds) nCAEN = std::max(nCAEN, boardTimes(fragId).size());
-		for(auto fragId : fTRB3FragIds) nTRB3 = std::max(nTRB3, boardTimes(fragId).size());
-		const bool isNoCAENSpill = fReadCAENData && fReadTRB3Data && nTRB3 > 0 && 100 * nCAEN < nTRB3;
-		if(isNoCAENSpill) {
-			printf("No CAEN spill: %zu CAEN vs %zu TRB3 triggers; the TRB3 data are most likely the next subrun's (misfiled), SSD from run not used\n", nCAEN, nTRB3);
-			fSyncQuality.flags |= emph::dq::SyncQuality::kNoCAENSpill;
+		for(auto fragId : fTRB3FragIds) if(boardTimes(fragId).size() > nTRB3) { nTRB3 = boardTimes(fragId).size(); trb3Most = fragId; }
+		bool isTRB3ToNeighbour = false;
+		if(fReadCAENData && fReadTRB3Data && nTRB3 > 0 && 100 * nCAEN < nTRB3) {
+			auto nextCAEN = readNextCAENTimes();
+			if(nextCAEN.size() > 1) {
+				auto trb3Times = boardTimes(trb3Most);
+				auto [N_matched, timeOffset, scale] = seed("TRB3 board " + std::to_string(trb3Most) + " vs the next file's CAEN", nextCAEN, trb3Times);
+				isTRB3ToNeighbour = isGood(N_matched, trb3Times.size());
+				printf("No CAEN data: %zu CAEN vs %zu TRB3 triggers; TRB3 board %d vs the next file's CAEN (%zu triggers): matched %lu of %zu%s\n", nCAEN, nTRB3, trb3Most,
+				       nextCAEN.size(), (unsigned long)N_matched, trb3Times.size(), isTRB3ToNeighbour ? ": the TRB3 data are the next spill's, no events written here" : ": not the next spill's, kept");
+			} else
+				printf("No CAEN data: %zu CAEN vs %zu TRB3 triggers; no next file to check against, kept\n", nCAEN, nTRB3);
 		}
-		if(fReadSSDData && fSSDFromRun && !isNoCAENSpill && (ssdTimes.empty() || !found)) {
+		if(isTRB3ToNeighbour) {
+			fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ToNeighbour;
+			for(auto fragId : fTRB3FragIds) fSyncQuality.board(fragId).fileOffsetTo = +1;
+		}
+		if(fReadSSDData && fSSDFromRun && !isTRB3ToNeighbour && (ssdTimes.empty() || !found)) {
 			auto files = runSSDFiles();
 			struct RunEvent { uint64_t time; size_t file; size_t index; };
 			std::vector<RunEvent> runEvents;
@@ -1225,7 +1270,7 @@ namespace rawdata {
 				fSyncQuality.flags &= ~uint32_t(emph::dq::SyncQuality::kSSDTimestampMasked); // set for this subrun's own SSD events
 				if(isJittery) fSyncQuality.flags |= emph::dq::SyncQuality::kSSDTimestampMasked;
 				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDFromRun;
-				fSyncQuality.board(ssdId).fileOffset = files[runEvents[pieces[best].first].file].first - fSubrun;
+				fSyncQuality.board(ssdId).fileOffsetFrom = files[runEvents[pieces[best].first].file].first - fSubrun;
 				ssdTimes = std::move(times);
 				ssdOffset = timeOffset;
 				ssdScale = scale;
@@ -1301,7 +1346,7 @@ namespace rawdata {
 				fTWCorr0[fragId] = timeOffset;
 				fTWCorr1[fragId] = scale;
 				fSyncQuality.board(fragId).isSeeded = true;
-				fSyncQuality.board(fragId).fileOffset = neighbour.fileOffset;
+				fSyncQuality.board(fragId).fileOffsetFrom = neighbour.fileOffset;
 				fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3FromNeighbour;
 				if(std::find(neighbour.shifted.begin(), neighbour.shifted.end(), fragId) != neighbour.shifted.end())
 					fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ClockShifted;
@@ -1717,6 +1762,13 @@ namespace rawdata {
 					fSyncQuality.flags |= emph::dq::SyncQuality::kBoardTimesUnordered;
 				}
 			}
+			// a spill whose TRB3 data went to the next subrun recorded nothing of its own: that flag alone (no loss
+			// flags: nothing of this spill was dropped), every detector missing; the board entries keep what was read
+			if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour)) {
+				fSyncQuality.flags = emph::dq::SyncQuality::kTRB3ToNeighbour;
+				fSyncQuality.missingDetectors = 1u << emph::geo::SSD;
+				for(const auto& b : fSyncQuality.boards) fSyncQuality.missingDetectors |= b.detectors;
+			}
 			std::cout << fSyncQuality << std::endl;
 			art::put_product_in_principal(std::make_unique<emph::dq::SyncQuality>(fSyncQuality), *outSR, "raw", "TimeSync");
 
@@ -1865,11 +1917,11 @@ namespace rawdata {
 				}
 			}
 
-			// not this subrun's spill (kNoCAENSpill): its TRB3 data are the next spill's, which the next subrun
+			// not this subrun's spill (kTRB3ToNeighbour): its TRB3 data are the next spill's, which the next subrun
 			// builds complete (CAEN + its SSD file + these TRB3 data, kTRB3FromNeighbour); no events here, the
 			// subrun with its SyncQuality only
-			if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kNoCAENSpill)) {
-				std::cout << "No CAEN spill: " << eventStack.size() << " events not written (duplicates of the next subrun's spill)" << std::endl;
+			if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour)) {
+				std::cout << "TRB3 to the next subrun: " << eventStack.size() << " events not written (duplicates of the next subrun's spill)" << std::endl;
 				eventStack.clear();
 			}
 
@@ -1878,7 +1930,7 @@ namespace rawdata {
 			std::sort(eventStack.begin(), eventStack.end(), std::greater<>());
 
 			fIsFirst = false;
-			if(eventStack.empty() && fSyncQuality.hasFlag(emph::dq::SyncQuality::kNoCAENSpill)) {
+			if(eventStack.empty() && fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour)) {
 				outE = nullptr; // run and subrun only; the next call ends the input
 				return true;
 			}
