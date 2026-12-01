@@ -60,6 +60,7 @@ namespace emph {
     private:
       bool    createDigitsFromArtdaqEvent();
       bool    createSSDDigits();
+      std::vector<std::pair<int, std::string> > runSSDFiles(); // every Run<run>_<k>.dat next to the subrun's SSD file, by k
       void    readTRB3Containers(TTree& events,
 				 std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::vector<emph::rawdata::TRB3RawDigit> > >& digits,
 				 std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
@@ -91,7 +92,9 @@ namespace emph {
       bool    fSeedTimeSync;
       double  fSeedMinMatchFraction;
       double  fMinMatchFraction;
+      double  fMinCoverage;                  // a synced readout with entries in fewer of the grandfather's events: kLowCoverage
       bool    fGlobalSyncFallback;
+      bool    fSSDFromRun;                   // SSD file of the subrun doesn't seed (or is empty / missing): take the spill's SSD events from the run's SSD files
       bool    fMatchOnLine;
       bool    fCentringCheck;                // residual-peak check (flag only)
       double  fCentringLimitSSD, fCentringLimitBoard; // ns
@@ -155,8 +158,14 @@ namespace emph {
       // per-event time-sync record (EventSync, event product ("raw","TimeSync"))
       std::vector<bool> fSSDMasked; // SSD events whose timestamp kept only its lower 32 bits (fixSSDTimestamps)
       std::vector<bool> fSSDAmbiguous; // SSD events attached to a trigger that has another trigger close by (owner not certain)
-      std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::pair<int64_t,int64_t> > > fSuspectSpans; // board time: reset gaps, unpinned blocks
-      std::vector<std::tuple<int64_t,int64_t,uint32_t> > fSuspectWindows; // the same in grandfather time, with the board's detectors
+      std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::tuple<int64_t,int64_t,uint16_t> > > fSuspectSpans; // board time: reset gaps, unpinned blocks (EventSync flag)
+      std::vector<std::tuple<int64_t,int64_t,uint32_t,uint16_t> > fSuspectWindows; // the same in grandfather time, with the board's detectors and the EventSync flag
+      int64_t fSSDAlignedLow, fSSDAlignedHigh;  // ns: SSD frames with event time - SSD time outside are late / early (EventSync)
+      int64_t fPrevEventTime;                    // time of the previous event of the spill (EventSync dtPrevTrigger)
+      bool    fHavePrevEvent;
+      uint32_t fUsedDetectors;                   // detectors of the readouts in the events of this spill (EventSync missingDetectors)
+      std::vector<size_t> fEventFlagCounts;     // events per EventSync flag bit in this spill (log summary)
+      size_t  fEventSyncCount, fEventMissingSSD, fEventMissingAny;
       uint32_t fLostDetectors;    // no readout in this spill
       uint32_t fPartialDetectors; // part of the readout missing in this spill
       artdaq::Fragment::fragment_id_t fragIdGrandfather;

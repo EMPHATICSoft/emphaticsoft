@@ -50,6 +50,7 @@
 #include <iterator>
 #include <algorithm>
 #include <limits>
+#include <dirent.h>
 
 #include "TimeSync.h"
 
@@ -109,8 +110,10 @@ namespace rawdata {
     fBCOx = ps.get<double>("BCOx",151.1515152); // Scales SSD timestamps (related to clock freq of SSD)
     fSeedTimeSync = ps.get<bool>("seedTimeSync",true); // seed TWCorr0/1 from inter-trigger gaps (see seedSync in TimeSync.h)
     fSeedMinMatchFraction = ps.get<double>("seedMinMatchFraction",0.5); // a seed counts only if this fraction of the child's events match
+    fMinCoverage = ps.get<double>("minCoverage",0.5); // synced readout with entries in fewer of the grandfather's events: flag kLowCoverage (data not recorded)
     fMinMatchFraction = ps.get<double>("minMatchFraction",0.2); // a board (or the SSDs) with fewer matched events after calibration is left out of the events
     fGlobalSyncFallback = ps.get<bool>("globalSyncFallback",true); // seed failed: try the whole-stream histogram (globalSync in TimeSync.h)
+    fSSDFromRun = ps.get<bool>("SSDFromRun",false); // SSD file misnumbered (doesn't seed, empty or missing): take the spill's SSD events from the run's SSD files by time (seedTimeSync)
     fMatchOnLine = ps.get<bool>("matchOnLine",true); // a seeded / fitted board is paired directly on its line, not by the windowed cross-correlation
     // centring check (flag only): [SSD, CAEN/TRB3] limits in ns for the residual peak's distance from the line; [] = off
     auto centring = ps.get<std::vector<double> >("centringCheckLimits",{150,25});
@@ -121,6 +124,11 @@ namespace rawdata {
     auto ssdAttach = ps.get<std::vector<int64_t> >("ssdAttachWindow",{-350,200}); // SSD frames: late (negative) to early edge
     if(ssdAttach.size() != 2 || ssdAttach[0] > ssdAttach[1]) throw cet::exception("RawDataUnpacker") << "ssdAttachWindow must be [low, high] with low <= high";
     fSSDAttachLow = ssdAttach[0]; fSSDAttachHigh = ssdAttach[1];
+    auto ssdAligned = ps.get<std::vector<int64_t> >("ssdAlignedWindow",{-75,75}); // event time - SSD time inside: aligned; below: late shelf, above: early shelf (EventSync flags)
+    if(ssdAligned.size() != 2 || ssdAligned[0] > ssdAligned[1]) throw cet::exception("RawDataUnpacker") << "ssdAlignedWindow must be [low, high] with low <= high";
+    fSSDAlignedLow = ssdAligned[0]; fSSDAlignedHigh = ssdAligned[1];
+    fPrevEventTime = 0; fHavePrevEvent = false;
+    fEventFlagCounts.assign(16, 0); fEventSyncCount = 0; fEventMissingSSD = 0; fEventMissingAny = 0;
     fBoardAttachWindow = ps.get<int64_t>("boardAttachWindow",50); // CAEN and TRB3: +-
     fAmbiguousSSDDistance = ps.get<int64_t>("ambiguousSSDDistance",1000); // another trigger this close: the SSD frame's owner is not certain
     fAmbiguousSSDMode = ps.get<std::string>("ambiguousSSDMode","flag"); // "flag" (attach, mark the event's SSD degraded), "drop" (not attached), "none"
@@ -201,33 +209,59 @@ namespace rawdata {
 
   /***************************************************************************/
 
+  namespace {
+    // all SSD events of one merged SSD file, in file order (as createSSDDigits always read them); false if it can't be opened
+    bool readSSDFile(const std::string& fileName, std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > >& events)
+    {
+      std::ifstream ssdFile(fileName);
+      if (!ssdFile.is_open()) return false;
+      events.push_back(SSDUnpack::readSSDHitsFromFileStream(ssdFile,true));
+      while (!ssdFile.eof())
+	events.push_back(SSDUnpack::readSSDHitsFromFileStream(ssdFile,false));
+      return true;
+    }
+  }
+
   bool Unpacker::createSSDDigits()
   {
-    // make sure we can open SSD raw data files
     char fileName[256];
-    //    bool fSSDFilesOk = true;
-    //    for (int i=0; i<4; ++i) {
-    std::ifstream ssdFile;
     sprintf(fileName,"%sRun%d_%d.dat",fSSDFilePrefix.c_str(),fRun,fSubrun);
-    ssdFile.open(fileName);
-    if (!ssdFile.is_open()) {
-      //      fSSDFilesOk = false;
+    if (!readSSDFile(fileName, fSSDRawDigits)) {
       std::cerr << "Error: cannot open " << fileName << std::endl;
-      return false;
-    }
-    //    std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > ssdDigvec;
-    //      fSSDRawDigits.push_back(ssdDigvec);
-    auto ssdDigs = SSDUnpack::readSSDHitsFromFileStream(ssdFile,true);
-    fSSDRawDigits.push_back(ssdDigs);
-    while (!ssdFile.eof()) {
-      ssdDigs = SSDUnpack::readSSDHitsFromFileStream(ssdFile,false);
-      fSSDRawDigits.push_back(ssdDigs);
+      // misnumbered SSD files can leave a subrun without its own file: with SSDFromRun its SSD events come from the run's other files;
+      // no SSD file of the run there at all is a wrong SSDFilePrefix (or missing data), so stop as without SSDFromRun
+      if (!fSSDFromRun) return false;
+      if (runSSDFiles().empty()) {
+	std::cerr << "Error: no SSD file of run " << fRun << " under " << fSSDFilePrefix << " (SSDFromRun): check SSDFilePrefix" << std::endl;
+	return false;
+      }
+      std::cout << "SSD file missing: SSD events from the run's other SSD files (SSDFromRun)" << std::endl;
     }
     std::cout <<  "Found " << fSSDRawDigits.size() << " SSD events"
 	      << std::endl;
-
-    ssdFile.close();
     return true;
+  }
+
+  std::vector<std::pair<int, std::string> > Unpacker::runSSDFiles()
+  {
+    // SSDFilePrefix is "<dir>/" or "<dir>/<name start>"; the subrun's file is <prefix>Run<run>_<subrun>.dat
+    auto slash = fSSDFilePrefix.rfind('/');
+    std::string dirPart = slash == std::string::npos ? "" : fSSDFilePrefix.substr(0, slash + 1);
+    std::string base = slash == std::string::npos ? fSSDFilePrefix : fSSDFilePrefix.substr(slash + 1);
+    const std::string head = base + "Run" + std::to_string(fRun) + "_";
+    std::vector<std::pair<int, std::string> > files;
+    DIR* dir = opendir(dirPart.empty() ? "." : dirPart.c_str());
+    if (!dir) return files;
+    while (dirent* entry = readdir(dir)) {
+      std::string name = entry->d_name;
+      if (name.size() <= head.size() + 4 || name.compare(0, head.size(), head) != 0 || name.compare(name.size() - 4, 4, ".dat") != 0) continue;
+      std::string number = name.substr(head.size(), name.size() - head.size() - 4);
+      if (number.empty() || number.size() > 6 || number.find_first_not_of("0123456789") != std::string::npos) continue;
+      files.push_back({std::stoi(number), dirPart + name});
+    }
+    closedir(dir);
+    std::sort(files.begin(), files.end());
+    return files;
   }
 
   /***************************************************************************/
@@ -689,7 +723,7 @@ namespace rawdata {
 				fSyncQuality.board(fragId).nResets = N_blocks - 1;
 				fSyncQuality.board(fragId).nUnpinned = N_blocks - 1;
 				fSyncQuality.flags |= emph::dq::SyncQuality::kCAENReset | emph::dq::SyncQuality::kCAENResetUnpinned;
-				fSuspectSpans[fragId].push_back({std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()}); // the whole spill
+				fSuspectSpans[fragId].push_back({std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max(), emph::dq::EventSync::kCAENUnpinned}); // the whole spill
 				continue;
 			}
 
@@ -773,9 +807,9 @@ namespace rawdata {
 			for(size_t iblock = 1; iblock < N_blocks; ++iblock) {
 				auto [previousMin, previousMax] = blockRange(iblock - 1);
 				auto [blockMin, blockMax] = blockRange(iblock);
-				fSuspectSpans[fragId].push_back({std::min(previousMax, blockMin), std::max(previousMax, blockMin)});
+				fSuspectSpans[fragId].push_back({std::min(previousMax, blockMin), std::max(previousMax, blockMin), emph::dq::EventSync::kCAENResetGap});
 				if(!isPinned[iblock])
-					fSuspectSpans[fragId].push_back({blockMin - coarseUncertainty, blockMax + coarseUncertainty});
+					fSuspectSpans[fragId].push_back({blockMin - coarseUncertainty, blockMax + coarseUncertainty, emph::dq::EventSync::kCAENUnpinned});
 			}
 			std::cout << "CAEN board " << fragId << ": " << N_blocks - 1 << " board resets repaired (host clock), "
 			          << N_fine << " blocks fixed to the SSDs (" << N_matched << " events)" << std::endl;
@@ -878,6 +912,99 @@ namespace rawdata {
 			fragIdGrandfather = candidate;
 			found = true;
 			break;
+		}
+		// Misnumbered SSD files (DAQ; e.g. low-rate runs 1013-1024: one spill over several SSD files, or one file
+		// for the whole run): this subrun's SSD events seed against no board, or there are none. With SSDFromRun
+		// the run's SSD files (every Run<run>_<k>.dat next to this subrun's) are read as one stream (the SSD clock
+		// counts on through the run), cut at beam gaps (>= 1 s, or a step back), and each piece is seeded against
+		// the board. The best piece that seeds, with the SSD events from 2 s before it (the pre-beam trigger) to
+		// 1 s after it, replaces this subrun's SSD events, which are then seeded as usual. Timestamps are read
+		// first; only the chosen events keep their hits.
+		if(fReadSSDData && fSSDFromRun && (ssdTimes.empty() || !found)) {
+			auto files = runSSDFiles();
+			struct RunEvent { uint64_t time; size_t file; size_t index; };
+			std::vector<RunEvent> runEvents;
+			for(size_t ifile = 0; ifile < files.size(); ++ifile) {
+				std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > events;
+				if(!readSSDFile(files[ifile].second, events)) continue;
+				for(size_t index = 0; index < events.size(); ++index) // the reader already skips the file's own marker
+					runEvents.push_back({events[index].first, ifile, index});
+			}
+			printf("SSD from run: %zu SSD files of run %d, %zu events\n", files.size(), fRun, runEvents.size());
+			const double beamGap = 1e9 / fBCOx; // ticks
+			std::vector<std::pair<size_t, size_t> > pieces; // [begin, end) in runEvents
+			for(size_t begin = 0; begin < runEvents.size(); ) {
+				size_t end = begin + 1;
+				while(end < runEvents.size() && runEvents[end].time >= runEvents[end-1].time && runEvents[end].time - runEvents[end-1].time < beamGap) ++end;
+				pieces.push_back({begin, end});
+				begin = end;
+			}
+			std::vector<artdaq::Fragment::fragment_id_t> boards = found ? std::vector<artdaq::Fragment::fragment_id_t>{fragIdGrandfather} : candidates;
+			for(auto candidate : boards) {
+				auto grand = boardTimes(candidate);
+				std::vector<double> grandTimes(grand.begin(), grand.end());
+				size_t best = pieces.size();
+				uint64_t bestMatched = 0;
+				for(size_t ipiece = 0; ipiece < pieces.size(); ++ipiece) {
+					auto [begin, end] = pieces[ipiece];
+					if(end - begin < 18) continue; // seedSync needs more than a 16-gap window
+					std::vector<double> piece;
+					for(size_t i = begin; i < end; ++i) piece.push_back(fBCOx * (runEvents[i].time - runEvents[begin].time));
+					auto [N_matched, timeOffset, scale] = seedSync(grandTimes, piece);
+					if(fVerbosity > 0) printf("SSD from run: piece %zu (SSD file %d, %zu events) vs board %d: matched %lu\n", ipiece, files[runEvents[begin].file].first, piece.size(), candidate, (unsigned long)N_matched);
+					if(isGood(N_matched, piece.size()) && N_matched > bestMatched) { best = ipiece; bestMatched = N_matched; }
+				}
+				if(best == pieces.size()) {
+					printf("SSD from run: no piece of the run's SSD stream seeds against board %d\n", candidate);
+					continue;
+				}
+				// the chosen piece, widened to 2 s before and 1 s after (same stream, no beam gap rule)
+				size_t begin = pieces[best].first, end = pieces[best].second;
+				const uint64_t firstTime = runEvents[begin].time, lastTime = runEvents[end-1].time;
+				while(begin > 0 && runEvents[begin-1].time <= runEvents[begin].time && firstTime - runEvents[begin-1].time <= 2e9 / fBCOx) --begin;
+				while(end < runEvents.size() && runEvents[end].time >= runEvents[end-1].time && runEvents[end].time - lastTime <= 1e9 / fBCOx) ++end;
+				// read the hits of the chosen events
+				std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > chosen;
+				for(size_t i = begin; i < end; ) {
+					size_t ifile = runEvents[i].file;
+					std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > events;
+					readSSDFile(files[ifile].second, events);
+					for(; i < end && runEvents[i].file == ifile; ++i)
+						if(runEvents[i].index < events.size()) chosen.push_back(std::move(events[runEvents[i].index]));
+				}
+				auto oldDigits = std::move(fSSDRawDigits);
+				auto oldMasked = fSSDMasked;
+				fSSDRawDigits = std::move(chosen);
+				bool isJittery = fixSSDTimestamps();
+				std::vector<double> times;
+				for(size_t index = 1; index < fSSDRawDigits.size(); ++index)
+					times.push_back(fBCOx * fSSDRawDigits[index].first);
+				auto [N_matched, timeOffset, scale] = seed("SSD (from run) vs board " + std::to_string(candidate), grandTimes, times);
+				report("SSD (from run)", candidate, N_matched, timeOffset, scale, times.size());
+				if(!isGood(N_matched, times.size())) {
+					fSSDRawDigits = std::move(oldDigits);
+					fSSDMasked = std::move(oldMasked);
+					continue;
+				}
+				printf("SSD from run: this spill's SSD events (%zu) taken from SSD files %d-%d of run %d\n", fSSDRawDigits.size(),
+				       files[runEvents[begin].file].first, files[runEvents[end-1].file].first, fRun);
+				fSyncQuality.flags &= ~uint32_t(emph::dq::SyncQuality::kSSDTimestampMasked); // set for this subrun's own SSD events
+				if(isJittery) fSyncQuality.flags |= emph::dq::SyncQuality::kSSDTimestampMasked;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDFromRun;
+				fSyncQuality.board(ssdId).fileOffset = files[runEvents[pieces[best].first].file].first - fSubrun;
+				ssdTimes = std::move(times);
+				ssdOffset = timeOffset;
+				ssdScale = scale;
+				if(!found) {
+					if(candidate != fragIdGrandfather) {
+						std::cout << "Seed: grandfather board " << fragIdGrandfather << " replaced by board " << candidate << std::endl;
+						fSyncQuality.flags |= emph::dq::SyncQuality::kGrandfatherReplaced;
+					}
+					fragIdGrandfather = candidate;
+					found = true;
+				}
+				break;
+			}
 		}
 		if(!found) {
 			std::cout << "Seed: no board works as grandfather, keeping board " << fragIdGrandfather << " unseeded" << std::endl;
@@ -999,24 +1126,27 @@ namespace rawdata {
 		// Spill-wide masks, and the suspect spans of each used board in grandfather time (the events' time)
 		fLostDetectors = fSyncQuality.lostDetectors();
 		fPartialDetectors = fSyncQuality.partialDetectors();
+		fUsedDetectors = 0;
+		for(const auto& status : fSyncQuality.boards)
+			if(status.isUsed && (status.fragId != 773 || fSSDSynced)) fUsedDetectors |= status.detectors; // 773: the SSDs
 		fSuspectWindows.clear();
 		for(auto& [fragId, spans] : fSuspectSpans) {
 			const auto& status = fSyncQuality.board(fragId);
 			if(!status.isUsed) continue; // lost anyway
-			for(auto [start, end] : spans) {
+			for(auto [start, end, flag] : spans) {
 				if(start == std::numeric_limits<int64_t>::min()) { // the whole spill
-					fSuspectWindows.emplace_back(start, end, status.detectors);
+					fSuspectWindows.emplace_back(start, end, status.detectors, flag);
 					continue;
 				}
 				auto toGrandfather = [&](int64_t time) {
 					return fragId == fragIdGrandfather ? time : int64_t(std::llround(fTWCorr0[fragId] + fTWCorr1[fragId] * time));
 				};
-				fSuspectWindows.emplace_back(toGrandfather(start), toGrandfather(end), status.detectors);
+				fSuspectWindows.emplace_back(toGrandfather(start), toGrandfather(end), status.detectors, flag);
 			}
 		}
 		// summary per board: number of windows and the time they cover (ms, grandfather time)
 		std::map<uint32_t, std::pair<size_t, double> > summary;
-		for(const auto& [start, end, detectors] : fSuspectWindows) {
+		for(const auto& [start, end, detectors, flag] : fSuspectWindows) {
 			auto& [N_windows, covered] = summary[detectors];
 			++N_windows;
 			covered += start == std::numeric_limits<int64_t>::min() ? -1 : (end - start) * 1e-6;
@@ -1025,7 +1155,7 @@ namespace rawdata {
 			std::cout << "Sync windows for detectors 0x" << std::hex << detectors << std::dec << ": " << entry.first
 			          << " windows, " << entry.second << " ms" << std::endl;
 		if(fVerbosity > 0)
-			for(const auto& [start, end, detectors] : fSuspectWindows)
+			for(const auto& [start, end, detectors, flag] : fSuspectWindows)
 				std::cout << "  window 0x" << std::hex << detectors << std::dec << ": " << start * 1e-6 << " - " << end * 1e-6 << " ms" << std::endl;
 	}
 
@@ -1072,6 +1202,25 @@ namespace rawdata {
 				std::cout << "SSDs not synced (" << N_matched << " of " << N_child
 				          << " events matched to board " << fragIdGrandfather << "): left out of the events" << std::endl;
 			}
+		}
+
+		// Coverage: share of the grandfather's events each synced readout has an entry for. Low coverage = data not
+		// recorded (dead time, a full buffer, recording stopped), unlike a readout left out above (data not placed).
+		const size_t N_grand = fSyncQuality.board(fragIdGrandfather).nEvents;
+		if(N_grand > 0) {
+			std::vector<uint32_t> readouts(fFragId.begin(), fFragId.end());
+			if(fReadSSDData && fSSDSynced) readouts.push_back(ssdId);
+			std::cout << "Coverage (of " << N_grand << " events of board " << fragIdGrandfather << "):";
+			for(auto id : readouts) {
+				if(id == fragIdGrandfather) continue;
+				const double coverage = double(fSyncQuality.board(id).nMatched) / N_grand;
+				std::cout << " " << (id == ssdId ? std::string("SSDs") : std::to_string(id)) << " " << std::round(1000 * coverage) / 10 << " %";
+				if(coverage < fMinCoverage) {
+					std::cout << " (low)";
+					fSyncQuality.flags |= emph::dq::SyncQuality::kLowCoverage;
+				}
+			}
+			std::cout << std::endl;
 		}
 	}
 
@@ -1512,6 +1661,11 @@ namespace rawdata {
 
 			const int64_t eventTime = event.first;
 			uint32_t degradedHere = 0; // detectors degraded in this event only
+			uint16_t flagsHere = 0;    // EventSync flags of this event
+			bool hasBoard = false;     // a CAEN or TRB3 entry in the event
+			int64_t ssdTime = 0;       // grandfather time of the event's SSD frame (if hasSSD)
+			bool hasSSD = false;
+			uint32_t presentDetectors = 0; // detectors with an entry in this event
 			fPrevTS = event.first; // set this to guarantee at least one run through the loop
 			// Stack entries with the same time form one art event. The event building already attaches every board's entry
 			// within its window, so no time window is applied here. (The former test `fPrevTS - event.first < 100` is unsigned
@@ -1522,15 +1676,19 @@ namespace rawdata {
 				for(auto attendee : event.second) {
 					auto fragId = attendee.first;
 					auto index = attendee.second;
+					presentDetectors |= fSyncQuality.board(fragId).detectors;
 					if(fReadSSDData && fragId == ssdId) { // SSD
-						if(index < fSSDMasked.size() && fSSDMasked[index]) degradedHere |= 1u << emph::geo::SSD;
-						if(index < fSSDAmbiguous.size() && fSSDAmbiguous[index]) degradedHere |= 1u << emph::geo::SSD; // owner not certain
+						if(index < fSSDMasked.size() && fSSDMasked[index]) { degradedHere |= 1u << emph::geo::SSD; flagsHere |= emph::dq::EventSync::kMaskedSSDTime; }
+						if(index < fSSDAmbiguous.size() && fSSDAmbiguous[index]) { degradedHere |= 1u << emph::geo::SSD; flagsHere |= emph::dq::EventSync::kAmbiguousSSD; } // owner not certain
+						ssdTime = std::llround(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[index].first); // as in the event building
+						hasSSD = true;
 						auto & ssdDigs = fSSDRawDigits[index].second;
 						for (auto ssdDig : ssdDigs) {
 							auto tssdDig(ssdDig);
 							evtSSDRawDigits->push_back(tssdDig);
 						}
 					} else if (fReadCAENData && fWaveForms.count(fragId)) {
+						hasBoard = true;
 						emph::cmap::FEBoardType boardType = emph::cmap::V1720;
 						int boardNum = fragId;
 						emph::cmap::EChannel echan;
@@ -1546,6 +1704,7 @@ namespace rawdata {
 							evtWaveForms[dchan.DetId()]->push_back(tdig);
 						}
 					} else if (fReadTRB3Data && fTRB3RawDigits.count(fragId)) {
+						hasBoard = true;
 						emph::cmap::FEBoardType boardType = emph::cmap::TRB3;
 						emph::cmap::EChannel echan;
 						echan.SetBoardType(boardType);
@@ -1570,8 +1729,34 @@ namespace rawdata {
 			auto eventSync = std::make_unique<emph::dq::EventSync>();
 			eventSync->notSyncedDetectors = fLostDetectors;
 			eventSync->degradedDetectors = fPartialDetectors | degradedHere;
-			for(const auto& [start, end, detectors] : fSuspectWindows)
-				if(eventTime >= start && eventTime <= end) eventSync->degradedDetectors |= detectors;
+			if(fPartialDetectors) flagsHere |= emph::dq::EventSync::kPartialReadout;
+			for(const auto& [start, end, detectors, flag] : fSuspectWindows)
+				if(eventTime >= start && eventTime <= end) { eventSync->degradedDetectors |= detectors; flagsHere |= flag; }
+			if(hasSSD && !hasBoard) flagsHere |= emph::dq::EventSync::kSSDOnly;
+			if(hasSSD && hasBoard) {
+				const int64_t offset = eventTime - ssdTime; // SSD late = negative, as the attach window
+				eventSync->ssdOffset = int16_t(std::clamp<int64_t>(offset, INT16_MIN + 1, INT16_MAX));
+				if(offset < fSSDAlignedLow) flagsHere |= emph::dq::EventSync::kSSDLate;
+				if(offset > fSSDAlignedHigh) flagsHere |= emph::dq::EventSync::kSSDEarly;
+			}
+			eventSync->missingDetectors = fUsedDetectors & ~presentDetectors;
+			eventSync->flags = flagsHere;
+			auto toGap = [](int64_t gap) { return int32_t(std::min<int64_t>(gap, emph::dq::EventSync::kNoTrigger)); };
+			if(fHavePrevEvent) eventSync->dtPrevTrigger = toGap(eventTime - fPrevEventTime);
+			if(!eventStack.empty()) eventSync->dtNextTrigger = toGap(eventStack.back().first - eventTime);
+			fPrevEventTime = eventTime;
+			fHavePrevEvent = true;
+			++fEventSyncCount;
+			if(eventSync->missingDetectors) ++fEventMissingAny;
+			if(eventSync->missingDetectors & (1u << emph::geo::SSD)) ++fEventMissingSSD;
+			for(size_t bit = 0; bit < fEventFlagCounts.size(); ++bit)
+				if(flagsHere & (1u << bit)) ++fEventFlagCounts[bit];
+			if(eventStack.empty()) { // last event of the spill: per-event flag summary
+				static const char* names[] = {"PartialReadout", "AmbiguousSSD", "MaskedSSDTime", "CAENResetGap", "CAENUnpinned", "SSDLate", "SSDEarly", "SSDOnly"};
+				std::cout << "EventSync: " << fEventSyncCount << " events;";
+				for(size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) std::cout << " " << names[bit] << " " << fEventFlagCounts[bit];
+				std::cout << "; missing: SSD " << fEventMissingSSD << ", any " << fEventMissingAny << std::endl;
+			}
 			put_product_in_principal(std::move(eventSync), *outE, "raw", "TimeSync");
 
 			// Write out event data
