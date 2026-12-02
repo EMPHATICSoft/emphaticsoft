@@ -1875,27 +1875,39 @@ namespace rawdata {
 					fSyncQuality.flags |= emph::dq::SyncQuality::kBoardTimesUnordered;
 				}
 			}
-			// Time-tag check of every CAEN board: the event building attaches an entry only to a grandfather entry
-			// within boardAttachWindow. Where a board's entries stop finding one (fewer than 20 % of 50 consecutive entries;
-			// clean data ~95 %, chance ~0.02 %), its time tag no longer follows the triggers, e.g. 2128 s33 board 1 from event
-			// ~1 547: a time-tag break without a counter reset, inside a block counted as placed. Those stretches are marked
-			// CAENUnpinned (their entries end up in events of their own); nothing is moved.
+			// Time-tag check of every CAEN board: an entry agrees when any other board (CAEN or TRB3) has an entry within
+			// boardAttachWindow, or an SSD frame lies within the SSD attach window. Where fewer than 20 % of 50 consecutive
+			// entries agree (clean data ~95 %, chance ~0.02 %), the board's time tag no longer follows the triggers, e.g.
+			// 2128 s33 board 1 from event ~1 547: a time-tag break without a counter reset. Those stretches are marked
+			// CAENUnpinned (their entries end up in events of their own); nothing is moved. Any other board, not only the
+			// grandfather: the grandfather alone goes quiet at times (CAEN dead time at high rate, TRB3 missing), and every
+			// other board would look off the triggers there (2026-12-02: 2142 s25, 2546 s12, 2685 s2, 2693 s6, 2696 s8).
 			{
-				const size_t gIndex = std::find(fFragId.begin(), fFragId.end(), fragIdGrandfather) - fFragId.begin();
 				const size_t W = 50;
-				std::vector<int64_t> grand;
-				if(gIndex < fFragId.size()) { grand = projTime[gIndex]; std::sort(grand.begin(), grand.end()); }
-				for(size_t ifrag = 0; ifrag < fFragId.size() && !grand.empty(); ++ifrag) {
+				std::vector<std::pair<int64_t,size_t> > others; // (time, board index) of every used board's entries
+				for(size_t jfrag = 0; jfrag < fFragId.size(); ++jfrag)
+					for(auto time : projTime[jfrag]) others.emplace_back(time, jfrag);
+				std::sort(others.begin(), others.end());
+				std::vector<int64_t> ssd;
+				if(fSSDSynced) { ssd = projTime[fFragId.size()]; std::sort(ssd.begin(), ssd.end()); }
+				for(size_t ifrag = 0; ifrag < fFragId.size(); ++ifrag) {
 					const auto fragId = fFragId[ifrag];
-					if(fragId == fragIdGrandfather || std::find(fCAENFragIds.begin(), fCAENFragIds.end(), fragId) == fCAENFragIds.end()) continue;
+					if(std::find(fCAENFragIds.begin(), fCAENFragIds.end(), fragId) == fCAENFragIds.end()) continue;
 					const auto& status = fSyncQuality.board(fragId);
 					if(!status.isUsed) continue;
 					std::vector<int64_t> tb(projTime[ifrag]); std::sort(tb.begin(), tb.end());
 					if(tb.size() < W) continue;
-					std::vector<size_t> nOk(tb.size() + 1, 0); // prefix sums: entries with a grandfather entry within the attach window
+					std::vector<size_t> nOk(tb.size() + 1, 0); // prefix sums: entries with a partner on another board or the SSDs
 					for(size_t i = 0; i < tb.size(); ++i) {
-						auto it = std::lower_bound(grand.begin(), grand.end(), tb[i] - fBoardAttachWindow);
-						nOk[i+1] = nOk[i] + (it != grand.end() && *it <= tb[i] + fBoardAttachWindow ? 1 : 0);
+						bool ok = false;
+						for(auto it = std::lower_bound(others.begin(), others.end(), std::make_pair(tb[i] - fBoardAttachWindow, size_t(0)));
+						    it != others.end() && it->first <= tb[i] + fBoardAttachWindow; ++it)
+							if(it->second != ifrag) { ok = true; break; }
+						if(!ok) { // SSD frame B joins entry A when low <= tA - tB <= high
+							auto it = std::lower_bound(ssd.begin(), ssd.end(), tb[i] - fSSDAttachHigh);
+							ok = it != ssd.end() && *it <= tb[i] - fSSDAttachLow;
+						}
+						nOk[i+1] = nOk[i] + (ok ? 1 : 0);
 					}
 					std::vector<bool> off(tb.size(), false);
 					for(size_t s = 0; s + W <= tb.size(); ++s)
@@ -1911,8 +1923,8 @@ namespace rawdata {
 					if(nSpans > 0) {
 						fSyncQuality.flags |= emph::dq::SyncQuality::kCAENResetUnpinned;
 						std::cout << "CAEN board " << fragId << ": " << nOff << " of " << tb.size() << " entries in " << nSpans
-						          << " stretches without a grandfather entry within " << fBoardAttachWindow
-						          << " ns (time tag off the triggers): CAENUnpinned" << std::endl;
+						          << " stretches with no other board within " << fBoardAttachWindow
+						          << " ns and no SSD frame (time tag off the triggers): CAENUnpinned" << std::endl;
 					}
 				}
 			}
