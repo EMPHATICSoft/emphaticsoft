@@ -360,8 +360,7 @@ namespace emph {
 	}
       }
       catch(...) {
-	std::cout << "BACkovHitReco: no " << wvfmLabel << " waveforms in this event"
-		  << std::endl;
+	//std::cout << "BACkovHitReco: no " << wvfmLabel << " waveforms in this event"  << std::endl;
       }
      }
     evt.put(std::move(BACkovHitv));

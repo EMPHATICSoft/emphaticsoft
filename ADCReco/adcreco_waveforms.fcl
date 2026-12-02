@@ -12,7 +12,7 @@
 
 #include "adcreco_job.fcl"
 
-physics.producers.adcreco.DumpWaveforms: true
+physics.producers.adcreco.DumpWaveforms: false
 physics.producers.adcreco.DumpDetectors: [ "GasCkov", "BACkov" ]
 physics.producers.adcreco.NWvfmEvents:   50
 physics.producers.adcreco.WvfmTree:      true
