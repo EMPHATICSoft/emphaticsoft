@@ -73,9 +73,15 @@ physics:
                maketracksegments, makesingletracks, makeprimaryvertex, 
                singletrackKalman, primaryvertexKalman,
                arichring, arichreco, 
-              # adcreco, backovreco, gasckovreco,
+               adcreco, backovreco, gasckovreco,
                cafmaker
              ]
 
 }
+
+physics.producers.adcreco.BACkov_slopemin: 10
+physics.producers.adcreco.GasCkov_slopemin: 12
 physics.producers.clust.FillTTree: false
+
+
+
