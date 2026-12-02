@@ -26,7 +26,7 @@ namespace dq {
     uint32_t nEvents;    ///< events in the spill (without the spill-start marker)
     uint32_t nMatched;   ///< events matched to the grandfather after calibration
     uint32_t nResets;    ///< mid-spill board resets (CAEN), repaired
-    uint32_t nUnpinned;  ///< blocks after a reset placed by the readout PC clock only (~1 ms), not anchored to the SSDs
+    uint32_t nUnpinned;  ///< CAEN: blocks after a reset placed by the readout PC clock only (~1 ms), plus stretches whose time tag is off the triggers
     bool     isSeeded;   ///< start offset/drift from the gap seed (the grandfather counts as seeded)
     bool     isUsed;     ///< in the events (false: left out, not synced)
     uint32_t detectors;  ///< detectors this board reads out: bit (1 << emph::geo::DetectorType), from the channel map
@@ -47,7 +47,7 @@ namespace dq {
       kGrandfatherReplaced = 1 << 3, ///< board with most events failed the seed, another board is the reference
       kSeedFailed          = 1 << 4, ///< a board didn't seed; its matching started from offset 0, drift 0
       // data lost or degraded
-      kCAENResetUnpinned   = 1 << 5, ///< blocks after a CAEN reset only placed to ~1 ms: their events mostly unmatched
+      kCAENResetUnpinned   = 1 << 5, ///< CAEN data not placed on the triggers: blocks after a reset (~1 ms), or a time tag off the triggers
       kTRB3Missing         = 1 << 6, ///< TRB3 read, but no TRB3 data of this spill in this or the neighbouring files
       kBoardDropped        = 1 << 7, ///< a board left out of the events (not synced)
       kSSDNotSynced        = 1 << 8, ///< SSDs left out of the events (not synced)

@@ -109,7 +109,7 @@ namespace dq {
       else o << ", data from the " << (b.fileOffsetFrom < 0 ? "previous" : "next") << " file";
     }
     if (b.fileOffsetTo != 0) o << ", data used by the " << (b.fileOffsetTo < 0 ? "previous" : "next") << " subrun";
-    if (b.nResets > 0)     o << ", " << b.nResets << " resets (" << b.nUnpinned << " blocks unpinned)";
+    if (b.nResets > 0 || b.nUnpinned > 0) o << ", " << b.nResets << " resets (" << b.nUnpinned << " blocks / stretches unpinned)";
     if (!b.isSeeded)       o << ", not seeded";
     if (!b.isUsed)         o << ", LEFT OUT";
     return o;
