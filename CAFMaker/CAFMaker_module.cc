@@ -193,6 +193,7 @@ namespace caf {
   void CAFMaker::beginSubRun(art::SubRun& sr) noexcept {
     HeaderFiller hf;
     hf.fDQLabel = fParams.DataQualLabel();
+    hf.fSyncQualLabel = fParams.SyncQualLabel();
     hf.Fill(sr, fHeader);
   }
 
