@@ -941,7 +941,10 @@ namespace rawdata {
 			size_t refBlock = refCandidates[0];
 			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor or the SSDs (the reference block counts as placed)
 			bool fitHeld = false; // the reference's line fit against the dense anchor held
+			double denseP0 = 0, denseP1 = 1; // that line (anchor time = p0 + p1 * board time)
 			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram, A anchor window, S SSDs
+			std::vector<std::string> placedNote(N_blocks); // log only: SSD step best / runner-up window counts
+			std::string refFit; // log only: reference events matched to the dense anchor at 300 ns
 			auto pinBlocks = [&](const std::vector<int64_t>& ref, double window, bool needUnique, double search) {
 				size_t pinned = 0;
 				fitHeld = false;
@@ -951,6 +954,7 @@ namespace rawdata {
 				std::vector<int64_t> dt = calcDifferences<int64_t>(ref, cleanCalibrate);
 				auto [N_occur, timeOffset] = findOffset(dt, 2500);
 				double p0 = timeOffset, p1 = 1;
+				const bool unitSlope = needUnique && &ref == &anchorTimes;
 				for(double matchWindow : {5e3, 1e3, 300.0}) {
 					std::vector<double> fitCAEN, fitRef;
 					for(auto time : clean) {
@@ -963,11 +967,21 @@ namespace rawdata {
 							fitRef.push_back(ref[nearest]);
 						}
 					}
-					if(fitCAEN.size() > 2) fitLine(fitCAEN, fitRef, p0, p1);
+					// against a CAEN anchor (same clock: 0.000 ppm in every seed) only the offset is fitted; a free slope
+					// from a short reference (2126 s50 board 4: 9 events over a few ms) is unconstrained and misplaces
+					// every block seconds away
+					if(unitSlope && !fitCAEN.empty()) {
+						double sum = 0;
+						for(size_t k = 0; k < fitCAEN.size(); ++k) sum += fitRef[k] - fitCAEN[k];
+						p0 = sum / fitCAEN.size(); p1 = 1;
+					}
+					else if(fitCAEN.size() > 2) fitLine(fitCAEN, fitRef, p0, p1);
 					// a dense anchor (CAEN, TRB3) must hold a partner for at least half the clean block's events
+					if(needUnique && matchWindow == 300.0) refFit = std::to_string(fitCAEN.size()) + "/" + std::to_string(clean.size());
 					if(needUnique && matchWindow == 300.0 && fitCAEN.size() * 2 < clean.size()) return pinned;
 				}
 				fitHeld = true;
+				if(needUnique) { denseP0 = p0; denseP1 = p1; }
 				// whole-spill histogram (dense anchors): blocks of >= 4 events, their first 20 events against every anchor
 				// entry; the best bin must hold >= 4 and twice the next best (smaller blocks: the windowed search below)
 				if(needUnique)
@@ -1024,18 +1038,18 @@ namespace rawdata {
 						if(j - k > bestCount) { bestCount = j - k; bestStart = k; }
 					}
 					size_t N_block = blockStart[iblock+1] - blockStart[iblock];
-					if(bestCount < std::min<size_t>(3, N_block)) continue;
-					if(needUnique) {
-						// the best window must hold at least two events and beat every window more than 2 windows away
-						if(bestCount < 2) continue;
-						size_t second = 0;
-						for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
-							if(j < k) j = k;
-							while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
-							if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
-						}
-						if(second * 2 > bestCount) continue;
+					// the best window must hold at least two events (and 3 of blocks of >= 3) and beat every window more
+					// than 2 windows away by 2x, for the anchors and the SSDs alike: a block of one or two events lines up
+					// with some SSD trigger anywhere within +-3 ms (before: the SSD step took the densest window unchecked)
+					size_t second = 0;
+					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
+						if(j < k) j = k;
+						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
+						if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
 					}
+					if(!needUnique) placedNote[iblock] += (placedNote[iblock].empty() ? "" : ", ") + std::string("ssd ") + std::to_string(bestCount) + "/" + std::to_string(second);
+					if(bestCount < std::max<size_t>(2, std::min<size_t>(3, N_block))) continue;
+					if(second * 2 > bestCount) continue;
 					double fine = 0;
 					for(size_t k = bestStart; k < bestStart + bestCount; ++k) fine += diffs[k];
 					fine /= bestCount;
@@ -1067,11 +1081,78 @@ namespace rawdata {
 				std::fill(isPinned.begin(), isPinned.end(), false);
 				isPinned[refBlock] = true;
 			}
-			N_fine = N_fineAnchor + N_fineTRB3 + pinBlocks(ssdTimes, 2000, false, 3e6);
+			const bool denseHeld = fitHeld;
+
+			// neighbour bounds (dense anchor, blocks still unplaced): a block lies after the last event of the nearest
+			// placed block before it and before the first event of the nearest placed block after it, on anchor
+			// triggers no placed block of this board uses. Each free trigger in that gap is tried for the block's
+			// first event; placed only if exactly one shift puts every event on a free trigger within a tight window
+			// (CAEN anchor, same clock: 24 ns = 3 ticks; TRB3: 100 ns), so a one-event block only when one free
+			// trigger is left. Repeated until nothing more is placed (each placement narrows its neighbours' gaps).
+			size_t N_neighbour = 0;
+			if(denseHeld && denseAnchor.size() >= 20) {
+				const double tight = caenAnchor ? 24.0 : 100.0;
+				auto toAnchor = [&](size_t index) { return denseP0 + denseP1 * double(int64_t(ts[index])); };
+				auto nearestAnchor = [&](double t) {
+					size_t above = std::lower_bound(denseAnchor.begin(), denseAnchor.end(), t) - denseAnchor.begin();
+					above = std::min(std::max(above, size_t(1)), denseAnchor.size() - 1);
+					return (std::abs(denseAnchor[above-1] - t) < std::abs(denseAnchor[above] - t)) ? above - 1 : above;
+				};
+				std::vector<bool> used(denseAnchor.size(), false);
+				for(size_t iblock = 0; iblock < N_blocks; ++iblock)
+					if(isPinned[iblock])
+						for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
+							size_t n = nearestAnchor(toAnchor(index));
+							if(std::abs(denseAnchor[n] - toAnchor(index)) < tight) used[n] = true;
+						}
+				for(bool progress = true; progress; ) {
+					progress = false;
+					for(size_t iblock = 0; iblock < N_blocks; ++iblock) {
+						if(isPinned[iblock]) continue;
+						const size_t first = blockStart[iblock], N_block = blockStart[iblock+1] - first;
+						double lo = -std::numeric_limits<double>::infinity(), hi = std::numeric_limits<double>::infinity();
+						for(size_t k = iblock; k-- > 0; ) if(isPinned[k]) { lo = toAnchor(blockStart[k+1] - 1) + tight; break; }
+						for(size_t k = iblock + 1; k < N_blocks; ++k) if(isPinned[k]) { hi = toAnchor(blockStart[k]) - tight; break; }
+						const double pred0 = toAnchor(first), span = toAnchor(first + N_block - 1) - pred0;
+						const double from = std::max(lo, pred0 - 20e6), to = std::min(hi, pred0 + 20e6) - span;
+						if(to < from) {
+							auto us = [](double x) { return std::isinf(x) ? std::string(x < 0 ? "-inf" : "inf") : std::to_string(std::llround(x / 1e3)); };
+							placedNote[iblock] = "nb skip lo " + us(lo - pred0) + " hi " + us(hi - pred0) + " span " + us(span) + " us";
+							continue;
+						}
+						size_t N_free = 0, N_full = 0;
+						double fullShift = 0;
+						for(auto it = std::lower_bound(denseAnchor.begin(), denseAnchor.end(), from); it != denseAnchor.end() && *it <= to; ++it) {
+							if(used[it - denseAnchor.begin()]) continue;
+							++N_free;
+							const double shift = *it - pred0;
+							bool all = true;
+							for(size_t index = first + 1; index < first + N_block && all; ++index) {
+								const double t = toAnchor(index) + shift;
+								const size_t n = nearestAnchor(t);
+								if(used[n] || std::abs(denseAnchor[n] - t) > tight) all = false;
+							}
+							if(all) { ++N_full; fullShift = shift; }
+						}
+						placedNote[iblock] = "nb " + std::to_string(N_full) + "/" + std::to_string(N_free);
+						if(N_full != 1) continue;
+						for(size_t index = first; index < first + N_block; ++index) {
+							ts[index] = uint64_t(int64_t(ts[index]) + std::llround(fullShift / denseP1));
+							used[nearestAnchor(toAnchor(index))] = true;
+						}
+						isPinned[iblock] = true;
+						placedBy[iblock] = 'N';
+						N_matched += N_block;
+						++N_neighbour;
+						progress = true;
+					}
+				}
+			}
+			N_fine = N_fineAnchor + N_fineTRB3 + N_neighbour + pinBlocks(ssdTimes, 2000, false, 3e6);
 			{
 				std::string sizes;
-				for(size_t iblock = 0; iblock < N_blocks; ++iblock) sizes += (iblock ? " " : "") + std::to_string(blockSize(iblock)) + (iblock == refBlock ? std::string("(ref)") : "(" + std::string(1, placedBy[iblock]) + ")");
-				std::cout << "CAEN board " << fragId << ": reference = block " << refBlock << (fitHeld ? "" : " (no anchor fit held)")
+				for(size_t iblock = 0; iblock < N_blocks; ++iblock) sizes += (iblock ? " " : "") + std::to_string(blockSize(iblock)) + (iblock == refBlock ? "(ref " + refFit + ")" : "(" + std::string(1, placedBy[iblock]) + (placedNote[iblock].empty() ? "" : " " + placedNote[iblock]) + ")");
+				std::cout << "CAEN board " << fragId << ": reference = block " << refBlock << (denseHeld ? "" : " (no anchor fit held)")
 				          << ", block sizes " << sizes << std::endl;
 			}
 			if(refBlock != 0) {
@@ -1104,7 +1185,7 @@ namespace rawdata {
 			std::cout << "CAEN board " << fragId << ": " << N_blocks - 1 << " board resets repaired (host clock), "
 			          << N_fine << " blocks fixed (" << N_fineAnchor << " to CAEN board " << (haveAnchor && anchorId != fragId ? std::to_string(anchorId) : std::string("-"))
 			          << ", " << N_fineTRB3 << " to TRB3 board " << (trb3AnchorTimes.empty() ? std::string("-") : std::to_string(trb3AnchorId))
-			          << ", " << N_fine - N_fineAnchor - N_fineTRB3 << " to the SSDs; " << N_whole << " by the whole-spill histogram; " << N_matched << " events)" << std::endl;
+			          << ", " << N_neighbour << " by neighbour bounds, " << N_fine - N_fineAnchor - N_fineTRB3 - N_neighbour << " to the SSDs; " << N_whole << " by the whole-spill histogram; " << N_matched << " events)" << std::endl;
 			fSyncQuality.board(fragId).nResets = N_blocks - 1;
 			fSyncQuality.board(fragId).nUnpinned = N_blocks - 1 - N_fine;
 			fSyncQuality.flags |= emph::dq::SyncQuality::kCAENReset;
