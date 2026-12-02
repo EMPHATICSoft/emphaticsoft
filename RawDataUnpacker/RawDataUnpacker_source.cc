@@ -1142,9 +1142,10 @@ namespace rawdata {
 				std::fill(placedBy.begin(), placedBy.end(), '-');
 				isPinned[refBlock] = true;
 				// window: CAEN anchor 16 ns (same clock; reference residuals of 104 691 pairs: 99.99 % within 16 ns, 92 % within
-				// 12, 72 % within 8: whole 8 ns ticks); TRB3 anchor 24 ns (own clock, drift fitted: 2128 s33 references 99 %
-				// within 13-14 ns, max 16-17)
-				size_t N_dense = pinBlocks(denseAnchor, caenAnchor ? 16 : 24, true, 20e6);
+				// 12, 72 % within 8: whole 8 ns ticks); TRB3 anchor 100 ns (own clock; its line is fitted on the reference and
+				// drifts away from it: at 24 ns 2128 s33 lost its 336-event block from the histogram); there >= 3 matched
+				// events instead of a counter check
+				size_t N_dense = pinBlocks(denseAnchor, caenAnchor ? 16 : 100, true, 20e6);
 				(caenAnchor ? N_fineAnchor : N_fineTRB3) = N_dense;
 				if(fitHeld) break;
 			}
@@ -1159,11 +1160,11 @@ namespace rawdata {
 			// placed block before it and before the first event of the nearest placed block after it, on anchor
 			// triggers no placed block of this board uses. Each free trigger in that gap is tried for the block's
 			// first event; placed only if exactly one shift puts every event on a free trigger within a tight window
-			// (CAEN anchor, same clock: 16 ns = 2 ticks; TRB3: 24 ns), so a one-event block only when one free
+			// (CAEN anchor, same clock: 16 ns = 2 ticks; TRB3: 100 ns), so a one-event block only when one free
 			// trigger is left. Repeated until nothing more is placed (each placement narrows its neighbours' gaps).
 			size_t N_neighbour = 0;
 			if(denseHeld && denseAnchor.size() >= 20) {
-				const double tight = caenAnchor ? 16.0 : 24.0;
+				const double tight = caenAnchor ? 16.0 : 100.0;
 				auto toAnchor = [&](size_t index) { return denseP0 + denseP1 * double(int64_t(ts[index])); };
 				auto nearestAnchor = [&](double t) {
 					size_t above = std::lower_bound(denseAnchor.begin(), denseAnchor.end(), t) - denseAnchor.begin();
