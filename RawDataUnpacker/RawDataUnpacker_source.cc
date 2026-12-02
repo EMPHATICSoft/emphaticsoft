@@ -948,6 +948,7 @@ namespace rawdata {
 			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram, A anchor window, S SSDs
 			std::vector<std::string> placedNote(N_blocks); // log only: SSD step best / runner-up window counts
 			std::string refFit; // log only: reference events matched to the dense anchor at 300 ns
+			std::string ssdFit; // log only: the same for the reference's line against the SSDs
 			// a block placed against the CAEN anchor must also agree on the trigger counters (independent of time): its
 			// events within win of an anchor trigger hit distinct triggers, >= 2 of them, all with the same (anchor counter
 			// - board counter) step. Without it, blocks of 2-4 events with one stuck timestamp were placed on two anchor
@@ -1018,13 +1019,15 @@ namespace rawdata {
 				std::vector<int64_t> cleanCalibrate(clean.begin(), clean.begin() + std::min<size_t>(clean.size(), 400));
 				std::vector<int64_t> dt = calcDifferences<int64_t>(ref, cleanCalibrate);
 				auto [N_occur, timeOffset] = findOffset(dt, 2500);
-				if(needUnique) {
-					// a reference against a dense anchor needs >= 10 events and one clear offset: the densest window of all
-					// (anchor - reference) pairs must hold twice any window more than 2 windows away (a short block lines up
-					// with some anchor triggers anywhere). Window 300 ns against a CAEN anchor (same clock); 5 us against a
-					// TRB3 anchor, whose few-ppm drift smears the pairs of a long block over us (2128 s33 board 0: 97 / 68 at 300 ns)
+				std::string& fitNote = needUnique ? refFit : ssdFit;
+				{
+					// a reference line, against a dense anchor or the SSDs, needs >= 10 events and one clear offset: the densest
+					// window of all (ref - reference) pairs must hold twice any window more than 2 windows away (a short block lines
+					// up with some triggers anywhere). Window 300 ns against a CAEN anchor (same clock); 5 us against a TRB3 anchor
+					// or the SSDs (own clocks), whose few-ppm drift smears the pairs of a long block over us (2128 s33 board 0:
+					// 97 / 68 at 300 ns). (Before: the SSD line took findOffset's densest window with no test.)
 					const int64_t peakWindow = (&ref == &anchorTimes) ? 300 : 5000;
-					if(clean.size() < 10) { refFit = "< 10 events"; return pinned; }
+					if(clean.size() < 10) { fitNote = "< 10 events"; return pinned; }
 					std::vector<int64_t> sorted(dt.begin(), dt.end());
 					std::sort(sorted.begin(), sorted.end());
 					size_t best = 0, bestStart = 0, second = 0;
@@ -1038,7 +1041,7 @@ namespace rawdata {
 						while(j < sorted.size() && sorted[j] - sorted[k] <= peakWindow) ++j;
 						if(std::llabs(sorted[k] - sorted[bestStart]) > 2 * peakWindow) second = std::max(second, j - k);
 					}
-					refFit = "peak " + std::to_string(best) + "/" + std::to_string(second);
+					fitNote = "peak " + std::to_string(best) + "/" + std::to_string(second);
 					if(second * 2 > best) return pinned;
 				}
 				double p0 = timeOffset, p1 = 1;
@@ -1064,17 +1067,17 @@ namespace rawdata {
 						p0 = sum / fitCAEN.size(); p1 = 1;
 					}
 					else if(fitCAEN.size() > 2) fitLine(fitCAEN, fitRef, p0, p1);
-					// a dense anchor (CAEN, TRB3) must hold a partner for at least half the clean block's events
-					if(needUnique && matchWindow == 300.0) {
+					// the reference (anchor or SSDs) must hold a partner for at least half the clean block's events
+					if(matchWindow == 300.0) {
 						std::vector<double> absRes;
 						for(size_t k = 0; k < fitCAEN.size(); ++k) absRes.push_back(std::abs(fitRef[k] - (p0 + p1 * fitCAEN[k])));
 						std::sort(absRes.begin(), absRes.end());
 						auto q = [&](double f) { return absRes.empty() ? 0. : absRes[std::min(absRes.size() - 1, size_t(f * absRes.size()))]; };
 						char buf[128];
 						snprintf(buf, sizeof buf, ", matched %zu/%zu, |residual| 50%% %.0f 90%% %.0f 99%% %.0f max %.0f ns", fitCAEN.size(), clean.size(), q(0.5), q(0.9), q(0.99), absRes.empty() ? 0. : absRes.back());
-						refFit += buf;
+						fitNote += buf;
 					}
-					if(needUnique && matchWindow == 300.0 && fitCAEN.size() * 2 < clean.size()) return pinned;
+					if(matchWindow == 300.0 && fitCAEN.size() * 2 < clean.size()) return pinned;
 				}
 				fitHeld = true;
 				if(needUnique) { denseP0 = p0; denseP1 = p1; }
@@ -1208,6 +1211,7 @@ namespace rawdata {
 				std::string sizes;
 				for(size_t iblock = 0; iblock < N_blocks; ++iblock) sizes += (iblock ? " " : "") + std::to_string(blockSize(iblock)) + (iblock == refBlock ? "(ref " + refFit + ")" : "(" + std::string(1, placedBy[iblock]) + (placedNote[iblock].empty() ? "" : " " + placedNote[iblock]) + ")");
 				std::cout << "CAEN board " << fragId << ": reference = block " << refBlock << (denseHeld ? "" : " (no anchor fit held)")
+				          << ", SSD line " << (ssdFit.empty() ? std::string("not tried") : ssdFit) << (fitHeld ? "" : " (not held)")
 				          << ", block sizes " << sizes << std::endl;
 			}
 			if(refBlock != 0) {
