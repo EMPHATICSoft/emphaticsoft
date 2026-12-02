@@ -768,14 +768,14 @@ namespace rawdata {
 			};
 			// each jump measured where it happens (10 triggers on each side), so the board's clock runs on without a
 			// break; a median over whole pieces would leave their relative drift (2598 s91: 1280 ticks) at the jump
+			// step: against the previous piece as already corrected, so it is the whole offset of this piece (subtracting a
+			// running sum counted earlier jumps twice: two jumps left the third piece off by the first; PRCheck 2026-12-02)
 			size_t nMoved = 0;
-			int64_t total = 0; // sum of the jumps so far
 			for(size_t ipiece = 1; ipiece < pieces.size(); ++ipiece) {
 				auto [begin, end] = pieces[ipiece];
 				const size_t prevBegin = pieces[ipiece-1].first;
 				const int64_t step = median(begin, std::min(end, begin + 10)) - median(std::max(prevBegin, begin - std::min<size_t>(begin, 10)), begin);
-				total += step;
-				for(size_t k = begin; k < end; ++k) { t[k+1] -= uint64_t(total); d[k] -= total; }
+				for(size_t k = begin; k < end; ++k) { t[k+1] -= uint64_t(step); d[k] -= step; }
 				printf("TRB3 board %d: clock jumped %lld ticks at trigger %zu (vs board %d), triggers %zu-%zu moved back\n", b, (long long)step, begin + 1, ref, begin + 1, end);
 				++nMoved;
 			}
@@ -853,7 +853,14 @@ namespace rawdata {
 				if(uint64_t(anchorTimes[k]) + addW + maxBackStep < uint64_t(anchorTimes[k-1])) addW += wrap;
 				anchorTimes[k] += int64_t(addW);
 			}
-			if(!std::is_sorted(anchorTimes.begin(), anchorTimes.end())) { std::sort(anchorTimes.begin(), anchorTimes.end()); anchorCounters.clear(); }
+			if(!std::is_sorted(anchorTimes.begin(), anchorTimes.end())) { // sort times and counters together: the counter check stays on
+				std::vector<size_t> order(anchorTimes.size());
+				for(size_t k = 0; k < order.size(); ++k) order[k] = k;
+				std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return anchorTimes[a] < anchorTimes[b]; });
+				std::vector<int64_t> sortedTimes; std::vector<uint32_t> sortedCounters;
+				for(auto k : order) { sortedTimes.push_back(anchorTimes[k]); sortedCounters.push_back(anchorCounters[k]); }
+				anchorTimes = std::move(sortedTimes); anchorCounters = std::move(sortedCounters);
+			}
 		}
 
 		for(auto fragId : fCAENFragIds) {
@@ -1235,6 +1242,23 @@ namespace rawdata {
 		std::vector<artdaq::Fragment::fragment_id_t> candidates(fFragId);
 		std::stable_sort(candidates.begin(), candidates.end(), [&](auto a, auto b) { return fFragTimestamps[a].size() > fFragTimestamps[b].size(); });
 
+		// a grandfather candidate without SSDs: it must seed at least half of the other boards
+		auto seedsMostBoards = [&](artdaq::Fragment::fragment_id_t candidate) {
+			auto grandTimes = boardTimes(candidate);
+			size_t N_good = 0, N_other = 0;
+			for(auto fragId : fFragId) {
+				if(fragId == candidate) continue;
+				++N_other;
+				auto childTimes = boardTimes(fragId);
+				auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " vs candidate " + std::to_string(candidate), grandTimes, childTimes);
+				if(isGood(N_matched, childTimes.size())) ++N_good;
+			}
+			if(2 * N_good < N_other) {
+				printf("Seed: board %d seeds only %zu of %zu boards\n", candidate, N_good, N_other);
+				return false;
+			}
+			return true;
+		};
 		bool found = false;
 		double ssdOffset = 0, ssdScale = 1;
 		for(auto candidate : candidates) {
@@ -1245,20 +1269,7 @@ namespace rawdata {
 				if(!isGood(N_matched, ssdTimes.size())) continue;
 				ssdOffset = timeOffset;
 				ssdScale = scale;
-			} else {
-				size_t N_good = 0, N_other = 0;
-				for(auto fragId : fFragId) {
-					if(fragId == candidate) continue;
-					++N_other;
-					auto childTimes = boardTimes(fragId);
-					auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " vs candidate " + std::to_string(candidate), grandTimes, childTimes);
-					if(isGood(N_matched, childTimes.size())) ++N_good;
-				}
-				if(2 * N_good < N_other) {
-					printf("Seed: board %d seeds only %zu of %zu boards\n", candidate, N_good, N_other);
-					continue;
-				}
-			}
+			} else if(!seedsMostBoards(candidate)) continue;
 			if(candidate != fragIdGrandfather) {
 				std::cout << "Seed: grandfather board " << fragIdGrandfather << " replaced by board " << candidate << std::endl;
 				fSyncQuality.flags |= emph::dq::SyncQuality::kGrandfatherReplaced;
@@ -1398,6 +1409,22 @@ namespace rawdata {
 				break;
 			}
 		}
+		// the SSDs seed against no board (not from the run either): choose the grandfather among the boards alone, so the
+		// boards are still seeded; the SSDs stay unseeded and are synced or left out later on their own (before, the board
+		// seeds were skipped too: SeedFailed with SSDNotSynced and BoardDropped; PRCheck 2026-12-02)
+		if(!found && !ssdTimes.empty())
+			for(auto candidate : candidates) {
+				if(!seedsMostBoards(candidate)) continue;
+				std::cout << "Seed: the SSDs seed against no board; grandfather board " << candidate << " chosen without them" << std::endl;
+				if(candidate != fragIdGrandfather) {
+					std::cout << "Seed: grandfather board " << fragIdGrandfather << " replaced by board " << candidate << std::endl;
+					fSyncQuality.flags |= emph::dq::SyncQuality::kGrandfatherReplaced;
+				}
+				fragIdGrandfather = candidate;
+				ssdTimes.clear(); // no SSD correction stored below
+				found = true;
+				break;
+			}
 		if(!found) {
 			std::cout << "Seed: no board works as grandfather, keeping board " << fragIdGrandfather << " unseeded" << std::endl;
 			fSyncQuality.flags |= emph::dq::SyncQuality::kSeedFailed;

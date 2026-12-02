@@ -566,7 +566,7 @@
 		}
 		uint64_t total = 0, near = 0;
 		for(size_t i = 0; i < nBins; ++i) { total += hist[i]; if(i + 50 >= bestBin && i <= bestBin + 50) near += hist[i]; }
-		const double background = 3.0 * (total - near) / std::max<double>(1, nBins - 101);
+		const double background = 3.0 * (total - near) / std::max<double>(1, double(nBins) - 101) /* nBins is unsigned */;
 		info.peak = best; info.background = background;
 		info.significance = (best - background) / std::sqrt(background + 1);
 		if(info.significance < minSignificance) return {0, 0, 1};
