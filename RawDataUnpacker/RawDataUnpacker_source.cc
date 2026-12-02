@@ -813,23 +813,17 @@ namespace rawdata {
 		//    within +-3 ms, accepted only if it is clearly better than any other offset (a block of one
 		//    or two events can fit anywhere among the anchor's triggers), searched within +-20 ms (the readout
 		//    PC stamps fragments when it reads them, so the host-clock placement can be off by more than 1 ms);
-		//    if every CAEN board resets, the TRB3 board with most fragments the same way (own clock, line
-		//    fitted; skipped when under half the clean block finds a partner, e.g. misfiled TRB3); then blocks
-		//    still unplaced against the SSDs (they never reset either): 2 us window within +-3 ms.
-		// Blocks that anchor to neither keep the coarse shift. Spills without resets are
+		//    every placement must agree with the anchor's trigger counters. If every CAEN board resets there is no
+		//    anchor: nothing is placed (2026-12-02: a TRB3 or SSD anchor places on timing alone, no counters; the
+		//    TRB3 path only served spills the Good Runs List marks questionable or bad, the SSD window misplaced).
+		// Unplaced blocks keep the coarse shift and are marked CAENUnpinned. Spills without resets are
 		// unchanged. The first timestamp of a spill is always 0 (a marker, skipped in the matching).
 		const uint64_t wrap = (uint64_t(1) << 31) * 8;
 		const uint64_t maxBackStep = 10000000000ULL; // 10 s in ns
 		bool wrapped = false;
 
-		std::vector<int64_t> ssdTimes;
-		if(fReadSSDData)
-			for(size_t index = 1; index < fSSDRawDigits.size(); ++index)
-				ssdTimes.push_back(std::round(fBCOx * fSSDRawDigits[index].first));
-
-		// anchor for the fine step: the CAEN board without resets with most events (times unwrapped); if every CAEN
-		// board resets, the TRB3 board with most fragments (own clock, line fitted); blocks still unplaced then go to
-		// the SSDs. Chosen here only: the sync's grandfather (determineGrandfather, after this repair) is unchanged.
+		// anchor for the fine step: the CAEN board without resets with most events (times unwrapped); none if every
+		// CAEN board resets. Chosen here only: the sync's grandfather (determineGrandfather, after this repair) is unchanged.
 		auto countResets = [&](artdaq::Fragment::fragment_id_t id) {
 			const auto& c = fCAENEventCounter[id];
 			size_t n = 0;
@@ -860,18 +854,6 @@ namespace rawdata {
 				anchorTimes[k] += int64_t(addW);
 			}
 			if(!std::is_sorted(anchorTimes.begin(), anchorTimes.end())) { std::sort(anchorTimes.begin(), anchorTimes.end()); anchorCounters.clear(); }
-		}
-		artdaq::Fragment::fragment_id_t trb3AnchorId = 0;
-		std::vector<int64_t> trb3AnchorTimes;
-		if(!haveAnchor) {
-			size_t most = 0;
-			for(auto id : fTRB3FragIds)
-				if(fFragTimestamps.count(id) && fFragTimestamps[id].size() > most) { most = fFragTimestamps[id].size(); trb3AnchorId = id; }
-			if(fFragTimestamps.count(trb3AnchorId) && fFragTimestamps[trb3AnchorId].size() > 1) {
-				const auto& t = fFragTimestamps[trb3AnchorId];
-				for(size_t index = 1; index < t.size(); ++index) trb3AnchorTimes.push_back(int64_t(t[index]));
-				std::sort(trb3AnchorTimes.begin(), trb3AnchorTimes.end());
-			}
 		}
 
 		for(auto fragId : fCAENFragIds) {
@@ -905,10 +887,10 @@ namespace rawdata {
 
 			// reference block for the fine step (the one block fitted to the anchor; all others are placed on its
 			// line): the blocks of >= 3 events in order (a line needs 3), block 0 (the clean block before the first
-			// reset) first; the first whose anchor fit holds is used, else the first candidate for the SSDs. Not the
+			// reset) first; the first whose anchor fit holds is used, else the first candidate (frame only). Not the
 			// longest: a big block is easy to place on a small reference's line, a small block on a big one is not
 			// (2126 s50 board 4: block 0 of 9 events unplaced with the 346-event block as reference; 2533 s7 board 4
-			// with its last block, 42 203 events, as reference: half the SSD-placed blocks 2.69 ms off the anchor-placed
+			// with its last block, 42 203 events, as reference: half the blocks placed then 2.69 ms off the anchor-placed
 			// ones). Before: block 0 only, none if it held < 3 events (2126 s50 board 5: 2, 11, 337 -> block 1). The frame stays block 0's: the coarse step uses its host-clock baseline, and a
 			// block placed before 0 moves the board up.
 			auto blockSize = [&](size_t iblock) { return blockStart[iblock+1] - blockStart[iblock]; };
@@ -939,22 +921,21 @@ namespace rawdata {
 					ts[index] = uint64_t(int64_t(ts[index]) + shift);
 			}
 
-			// fine: first the anchor CAEN board, then the SSDs; line ref = p0 + p1 * CAEN from the clean block
+			// fine: against the anchor (CAEN board without resets, else TRB3); line ref = p0 + p1 * CAEN from the clean block
 			size_t N_fine = 0, N_matched = 0, N_fineAnchor = 0, N_whole = 0;
 			size_t refBlock = refCandidates[0];
-			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor or the SSDs (the reference block counts as placed)
+			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor (the reference block counts as placed)
 			bool fitHeld = false; // the reference's line fit against the dense anchor held
 			double denseP0 = 0, denseP1 = 1; // that line (anchor time = p0 + p1 * board time)
-			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram, A anchor window, S SSDs
-			std::vector<std::string> placedNote(N_blocks); // log only: SSD step best / runner-up window counts
+			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram, A anchor window
+			std::vector<std::string> placedNote(N_blocks); // log only: why a placement was undone
 			std::string refFit; // log only: reference events matched to the dense anchor at 300 ns
-			std::string ssdFit; // log only: the same for the reference's line against the SSDs
 			// a block placed against the CAEN anchor must also agree on the trigger counters (independent of time): its
 			// events within win of an anchor trigger hit distinct triggers, >= 2 of them, all with the same (anchor counter
 			// - board counter) step. Without it, blocks of 2-4 events with one stuck timestamp were placed on two anchor
 			// triggers 50-80 ns apart (9 reset spills: all 41 anchor-window placements failed the counter check)
 			auto countersAgree = [&](size_t iblock, const std::vector<int64_t>& ref, double a0, double a1, double win) {
-				if(&ref != &anchorTimes || anchorCounters.size() != anchorTimes.size()) return true; // TRB3 / SSDs: no counters
+				if(&ref != &anchorTimes || anchorCounters.size() != anchorTimes.size()) return true; // anchor counters unusable (times re-sorted)
 				std::vector<size_t> hit;
 				int64_t step = 0;
 				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
@@ -971,46 +952,6 @@ namespace rawdata {
 				}
 				return hit.size() >= 2;
 			};
-			bool denseLineHeld = false; // the dense anchor's line (denseP0, denseP1) held, set before the SSD step
-			// an SSD placement (2 us window, no counters) is confirmed against the CAEN anchor when there is one: the anchor
-			// triggers within +-2.5 us of the SSD position must give one 16 ns window holding the block (>= 2 events, >= 3 of
-			// blocks of >= 3, 2x any other) and the trigger counters must agree; the block is moved onto that window. Without
-			// a CAEN anchor (TRB3 or none) the SSD match itself must hold >= 3 events. (Before: 2 vs 1 SSD coincidences placed
-			// 30 two-event blocks unchecked; the same test on the anchor step showed such placements to be chance.)
-			auto confirmSSD = [&](size_t iblock, size_t ssdMatched) {
-				if(!(haveAnchor && anchorId != fragId && denseLineHeld && anchorCounters.size() == anchorTimes.size())) return ssdMatched >= 3;
-				const size_t N_block = blockStart[iblock+1] - blockStart[iblock];
-				std::vector<double> diffs;
-				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
-					const double predicted = denseP0 + denseP1 * double(int64_t(ts[index]));
-					auto first = std::lower_bound(anchorTimes.begin(), anchorTimes.end(), predicted - 2500);
-					auto last = std::upper_bound(anchorTimes.begin(), anchorTimes.end(), predicted + 2500);
-					for(auto it = first; it != last; ++it) diffs.push_back(*it - predicted);
-				}
-				if(diffs.empty()) return false;
-				std::sort(diffs.begin(), diffs.end());
-				size_t best = 0, bestStart = 0, second = 0;
-				for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
-					if(j < k) j = k;
-					while(j < diffs.size() && diffs[j] - diffs[k] <= 16) ++j;
-					if(j - k > best) { best = j - k; bestStart = k; }
-				}
-				for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
-					if(j < k) j = k;
-					while(j < diffs.size() && diffs[j] - diffs[k] <= 16) ++j;
-					if(std::abs(diffs[k] - diffs[bestStart]) > 32) second = std::max(second, j - k);
-				}
-				if(best < std::max<size_t>(2, std::min<size_t>(3, N_block)) || second * 2 > best) return false;
-				double shift = 0;
-				for(size_t k = bestStart; k < bestStart + best; ++k) shift += diffs[k];
-				shift /= best;
-				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
-					ts[index] = uint64_t(int64_t(ts[index]) + std::llround(shift / denseP1));
-				if(countersAgree(iblock, anchorTimes, denseP0, denseP1, 16)) return true;
-				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
-					ts[index] = uint64_t(int64_t(ts[index]) - std::llround(shift / denseP1));
-				return false;
-			};
 			auto pinBlocks = [&](const std::vector<int64_t>& ref, double window, bool needUnique, double search) {
 				size_t pinned = 0;
 				fitHeld = false;
@@ -1019,13 +960,12 @@ namespace rawdata {
 				std::vector<int64_t> cleanCalibrate(clean.begin(), clean.begin() + std::min<size_t>(clean.size(), 400));
 				std::vector<int64_t> dt = calcDifferences<int64_t>(ref, cleanCalibrate);
 				auto [N_occur, timeOffset] = findOffset(dt, 2500);
-				std::string& fitNote = needUnique ? refFit : ssdFit;
+				std::string& fitNote = refFit;
 				{
-					// a reference line, against a dense anchor or the SSDs, needs >= 10 events and one clear offset: the densest
-					// window of all (ref - reference) pairs must hold twice any window more than 2 windows away (a short block lines
-					// up with some triggers anywhere). Window 300 ns against a CAEN anchor (same clock); 5 us against a TRB3 anchor
-					// or the SSDs (own clocks), whose few-ppm drift smears the pairs of a long block over us (2128 s33 board 0:
-					// 97 / 68 at 300 ns). (Before: the SSD line took findOffset's densest window with no test.)
+					// a reference line needs >= 10 events and one clear offset: the densest window of all (anchor - reference)
+					// pairs must hold twice any window more than 2 windows away (a short block lines up with some triggers
+					// anywhere). Window 300 ns against the CAEN anchor (same clock; 5 us for a clock of its own, whose
+					// few-ppm drift smears the pairs of a long block over us (2128 s33 board 0: 97 / 68 at 300 ns).
 					const int64_t peakWindow = (&ref == &anchorTimes) ? 300 : 5000;
 					if(clean.size() < 10) { fitNote = "< 10 events"; return pinned; }
 					std::vector<int64_t> sorted(dt.begin(), dt.end());
@@ -1067,7 +1007,7 @@ namespace rawdata {
 						p0 = sum / fitCAEN.size(); p1 = 1;
 					}
 					else if(fitCAEN.size() > 2) fitLine(fitCAEN, fitRef, p0, p1);
-					// the reference (anchor or SSDs) must hold a partner for at least half the clean block's events
+					// the anchor must hold a partner for at least half the clean block's events
 					if(matchWindow == 300.0) {
 						std::vector<double> absRes;
 						for(size_t k = 0; k < fitCAEN.size(); ++k) absRes.push_back(std::abs(fitRef[k] - (p0 + p1 * fitCAEN[k])));
@@ -1144,16 +1084,13 @@ namespace rawdata {
 					}
 					size_t N_block = blockStart[iblock+1] - blockStart[iblock];
 					// the best window must hold at least two events (and 3 of blocks of >= 3) and beat every window more
-					// than 2 windows away by 2x, for the anchors and the SSDs alike: a block of one or two events lines up
-					// with some SSD trigger anywhere within +-3 ms (before: the SSD step took the densest window unchecked)
+					// than 2 windows away by 2x: a block of one or two events lines up with some trigger anywhere
 					size_t second = 0;
 					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
 						if(j < k) j = k;
 						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
 						if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
 					}
-					if(!needUnique) placedNote[iblock] += (placedNote[iblock].empty() ? "" : ", ") + std::string("ssd ") + std::to_string(bestCount) + "/" + std::to_string(second);
-					// against a TRB3 anchor (no trigger counter to check) a block needs 3 matched events
 					if(bestCount < std::max<size_t>((needUnique && &ref != &anchorTimes) ? 3 : 2, std::min<size_t>(3, N_block))) continue;
 					if(second * 2 > bestCount) continue;
 					double fine = 0;
@@ -1167,35 +1104,24 @@ namespace rawdata {
 						placedNote[iblock] += (placedNote[iblock].empty() ? "" : ", ") + std::string("anchor counters disagree");
 						continue;
 					}
-					if(!needUnique && !confirmSSD(iblock, bestCount)) {
-						for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
-							ts[index] = uint64_t(int64_t(ts[index]) - std::llround(fine / p1));
-						placedNote[iblock] += ", not confirmed";
-						continue;
-					}
 					++pinned;
 					N_matched += bestCount;
 					isPinned[iblock] = true;
-					placedBy[iblock] = needUnique ? 'A' : 'S';
+					placedBy[iblock] = 'A';
 				}
 				return pinned;
 			};
-			// order (user): a CAEN board without resets; if every CAEN board resets, the TRB3; then the SSDs for blocks still unplaced
-			// a failed anchor fit changes no times: the next candidate is tried; none holds -> the first, for the SSDs
-			size_t N_fineTRB3 = 0;
+			// anchor: a CAEN board without resets (none: nothing placed, every block after the reference stays unplaced)
+			// a failed anchor fit changes no times: the next candidate is tried; none holds -> the first (frame only, nothing placed)
 			const bool caenAnchor = haveAnchor && anchorId != fragId;
-			const auto& denseAnchor = caenAnchor ? anchorTimes : trb3AnchorTimes;
-			for(size_t candidate : refCandidates) {
+			if(caenAnchor) for(size_t candidate : refCandidates) {
 				refBlock = candidate;
 				std::fill(isPinned.begin(), isPinned.end(), false);
 				std::fill(placedBy.begin(), placedBy.end(), '-');
 				isPinned[refBlock] = true;
-				// window: CAEN anchor 16 ns (same clock; reference residuals of 104 691 pairs: 99.99 % within 16 ns, 92 % within
-				// 12, 72 % within 8: whole 8 ns ticks); TRB3 anchor 100 ns (own clock; its line is fitted on the reference and
-				// drifts away from it: at 24 ns 2128 s33 lost its 336-event block from the histogram); there >= 3 matched
-				// events instead of a counter check
-				size_t N_dense = pinBlocks(denseAnchor, caenAnchor ? 16 : 100, true, 20e6);
-				(caenAnchor ? N_fineAnchor : N_fineTRB3) = N_dense;
+				// window 16 ns (same clock; reference residuals of 104 691 pairs: 99.99 % within 16 ns, 92 % within 12,
+				// 72 % within 8: whole 8 ns ticks)
+				N_fineAnchor = pinBlocks(anchorTimes, 16, true, 20e6);
 				if(fitHeld) break;
 			}
 			if(!fitHeld) {
@@ -1204,14 +1130,11 @@ namespace rawdata {
 				isPinned[refBlock] = true;
 			}
 			const bool denseHeld = fitHeld;
-
-			denseLineHeld = denseHeld;
-			N_fine = N_fineAnchor + N_fineTRB3 + pinBlocks(ssdTimes, 2000, false, 3e6);
+			N_fine = N_fineAnchor;
 			{
 				std::string sizes;
 				for(size_t iblock = 0; iblock < N_blocks; ++iblock) sizes += (iblock ? " " : "") + std::to_string(blockSize(iblock)) + (iblock == refBlock ? "(ref " + refFit + ")" : "(" + std::string(1, placedBy[iblock]) + (placedNote[iblock].empty() ? "" : " " + placedNote[iblock]) + ")");
 				std::cout << "CAEN board " << fragId << ": reference = block " << refBlock << (denseHeld ? "" : " (no anchor fit held)")
-				          << ", SSD line " << (ssdFit.empty() ? std::string("not tried") : ssdFit) << (fitHeld ? "" : " (not held)")
 				          << ", block sizes " << sizes << std::endl;
 			}
 			if(refBlock != 0) {
@@ -1243,8 +1166,7 @@ namespace rawdata {
 			}
 			std::cout << "CAEN board " << fragId << ": " << N_blocks - 1 << " board resets repaired (host clock), "
 			          << N_fine << " blocks fixed (" << N_fineAnchor << " to CAEN board " << (haveAnchor && anchorId != fragId ? std::to_string(anchorId) : std::string("-"))
-			          << ", " << N_fineTRB3 << " to TRB3 board " << (trb3AnchorTimes.empty() ? std::string("-") : std::to_string(trb3AnchorId))
-			          << ", " << N_fine - N_fineAnchor - N_fineTRB3 << " to the SSDs; " << N_whole << " by the whole-spill histogram; " << N_matched << " events)" << std::endl;
+			          << "; " << N_whole << " by the whole-spill histogram; " << N_matched << " events)" << std::endl;
 			fSyncQuality.board(fragId).nResets = N_blocks - 1;
 			fSyncQuality.board(fragId).nUnpinned = N_blocks - 1 - N_fine;
 			fSyncQuality.flags |= emph::dq::SyncQuality::kCAENReset;
@@ -1951,6 +1873,47 @@ namespace rawdata {
 					std::cout << "Board " << fragId << ": " << nUnordered << " of " << size
 					          << " timestamps earlier than the one before them; taken in time order for the event building" << std::endl;
 					fSyncQuality.flags |= emph::dq::SyncQuality::kBoardTimesUnordered;
+				}
+			}
+			// Time-tag check of every CAEN board: the event building attaches an entry only to a grandfather entry
+			// within boardAttachWindow. Where a board's entries stop finding one (fewer than 20 % of 50 consecutive entries;
+			// clean data ~95 %, chance ~0.02 %), its time tag no longer follows the triggers, e.g. 2128 s33 board 1 from event
+			// ~1 547: a time-tag break without a counter reset, inside a block counted as placed. Those stretches are marked
+			// CAENUnpinned (their entries end up in events of their own); nothing is moved.
+			{
+				const size_t gIndex = std::find(fFragId.begin(), fFragId.end(), fragIdGrandfather) - fFragId.begin();
+				const size_t W = 50;
+				std::vector<int64_t> grand;
+				if(gIndex < fFragId.size()) { grand = projTime[gIndex]; std::sort(grand.begin(), grand.end()); }
+				for(size_t ifrag = 0; ifrag < fFragId.size() && !grand.empty(); ++ifrag) {
+					const auto fragId = fFragId[ifrag];
+					if(fragId == fragIdGrandfather || std::find(fCAENFragIds.begin(), fCAENFragIds.end(), fragId) == fCAENFragIds.end()) continue;
+					const auto& status = fSyncQuality.board(fragId);
+					if(!status.isUsed) continue;
+					std::vector<int64_t> tb(projTime[ifrag]); std::sort(tb.begin(), tb.end());
+					if(tb.size() < W) continue;
+					std::vector<size_t> nOk(tb.size() + 1, 0); // prefix sums: entries with a grandfather entry within the attach window
+					for(size_t i = 0; i < tb.size(); ++i) {
+						auto it = std::lower_bound(grand.begin(), grand.end(), tb[i] - fBoardAttachWindow);
+						nOk[i+1] = nOk[i] + (it != grand.end() && *it <= tb[i] + fBoardAttachWindow ? 1 : 0);
+					}
+					std::vector<bool> off(tb.size(), false);
+					for(size_t s = 0; s + W <= tb.size(); ++s)
+						if((nOk[s+W] - nOk[s]) * 5 < W) std::fill(off.begin() + s, off.begin() + s + W, true);
+					size_t nOff = 0, nSpans = 0;
+					for(size_t i = 0; i < tb.size(); ) {
+						if(!off[i]) { ++i; continue; }
+						size_t j = i;
+						while(j < tb.size() && off[j]) ++j;
+						fSuspectWindows.emplace_back(tb[i], tb[j-1], status.detectors, emph::dq::EventSync::kCAENUnpinned);
+						nOff += j - i; ++nSpans; i = j;
+					}
+					if(nSpans > 0) {
+						fSyncQuality.flags |= emph::dq::SyncQuality::kCAENResetUnpinned;
+						std::cout << "CAEN board " << fragId << ": " << nOff << " of " << tb.size() << " entries in " << nSpans
+						          << " stretches without a grandfather entry within " << fBoardAttachWindow
+						          << " ns (time tag off the triggers): CAENUnpinned" << std::endl;
+					}
 				}
 			}
 			// a spill whose TRB3 data went to the next subrun recorded nothing of its own: that flag alone (no loss
