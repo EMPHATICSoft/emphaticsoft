@@ -1,0 +1,12 @@
+# Turn the self-timed charge window on for BACkov only, leaving every other
+# detector on the SignalTime map.  Overlay this on any job that runs adcreco:
+#
+#   lar -c prod_reco_caf_job_data.fcl -S files.txt \
+#       --config-dump /dev/null   # (or #include this after the job fcl)
+#
+# The value is the minimum |dADC/dtick| on the falling edge.  10 was measured on
+# r2442 s4 and r2159 s10: ~99% / 95% pulse efficiency at <0.1% noise
+# false-positive, and the noise pedestal is unchanged because channels without a
+# qualifying edge keep the map window.
+
+physics.producers.adcreco.BACkov_slopemin: 10
