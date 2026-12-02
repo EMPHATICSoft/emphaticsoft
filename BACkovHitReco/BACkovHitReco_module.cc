@@ -132,7 +132,7 @@ namespace emph {
         fBACkovChargeTimeHist[i]->GetXaxis()->SetTitle("Time (ns)");
         fBACkovChargeTimeHist[i]->GetYaxis()->SetTitle("Charge (pC)");
     }
-
+    if (fDumpWaveforms) {
       for (int i=0; i<kNChan; ++i) {
         sprintf(hname,"BACkovAvgWvfm_%d",i);
         fBACkovAvgWvfm[i] = tfs->make<TProfile>(hname,Form("Mean waveform, BACkov channel %i",i),
@@ -154,6 +154,7 @@ namespace emph {
         fWvfmTree->Branch("charge",  fQtree,    Form("charge[%d]/F",kNChan));
         fWvfmTree->Branch("time",    fTtree,    Form("time[%d]/F",kNChan));
      }  
+   }
 }
 
   //......................................................................
@@ -347,6 +348,7 @@ namespace emph {
     catch(...) {
 
     }
+    if (fDumpWaveforms) {
        std::string wvfmLabel = "raw:" + emph::geo::DetInfo::Name(emph::geo::BACkov);
       art::Handle< std::vector<emph::rawdata::WaveForm> > wfHandle;
       fWRun = fRun; fWSubrun = fSubrun; fWEvent = (int)evt.event();
@@ -361,6 +363,7 @@ namespace emph {
 	std::cout << "BACkovHitReco: no " << wvfmLabel << " waveforms in this event"
 		  << std::endl;
       }
+     }
     evt.put(std::move(BACkovHitv));
   }
 
