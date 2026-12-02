@@ -1116,7 +1116,8 @@ namespace rawdata {
 				return pinned;
 			};
 			// anchor: a CAEN board without resets (none: nothing placed, every block after the reference stays unplaced)
-			// a failed anchor fit changes no times: the next candidate is tried; none holds -> the first (frame only, nothing placed)
+			// a failed anchor fit changes no times: the next candidate is tried; none holds -> nothing placed, every block after
+			// block 0 CAENUnpinned (also when block 0 has < 3 events and block 1 is the first candidate)
 			const bool caenAnchor = haveAnchor && anchorId != fragId;
 			if(caenAnchor) for(size_t candidate : refCandidates) {
 				refBlock = candidate;
@@ -1126,10 +1127,10 @@ namespace rawdata {
 				N_fineAnchor = pinBlocks();
 				if(fitHeld) break;
 			}
-			if(!fitHeld) {
+			if(!fitHeld) { // nothing placed: only block 0 (before the first reset) is on the board's own clock
 				refBlock = refCandidates[0];
 				std::fill(isPinned.begin(), isPinned.end(), false);
-				isPinned[refBlock] = true;
+				isPinned[0] = true;
 			}
 			N_fine = N_fineAnchor;
 			{
