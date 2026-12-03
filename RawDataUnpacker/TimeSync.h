@@ -480,6 +480,7 @@
 				if(std::abs(anchor.timeOffset - startOffset) < offsetAgree) agreeing.push_back(anchor);
 			startAnchors = agreeing;
 		}
+		if(startAnchors.empty()) return {0, 0, 1}; // start windows disagree (e.g. two windows far apart): no start offset to test the end against
 
 		// end windows: from the last beam gap inward; they must agree with the start offset
 		std::vector<Anchor> endAnchors;
@@ -511,7 +512,9 @@
 		double timeOffset = 0, scale = 1;
 		if(!fitLine(fitChild, fitGrand, timeOffset, scale)) return {0, 0, 1};
 
-		// refine: nearest grandfather event of every child event, refit, tighter each time
+		// refine: nearest grandfather event of every child event, refit, tighter each time (sorted copy: a CAEN
+		// grandfather with unplaced reset blocks is out of order)
+		std::sort(grandfather.begin(), grandfather.end());
 		uint64_t N_matched = 0;
 		for(double matchWindow : {5e3, 1e3, 300.0}) {
 			fitChild.clear();

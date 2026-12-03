@@ -25,7 +25,7 @@ namespace dq {
     int32_t  fileOffsetTo;   ///< subrun whose events use this board's data from this subrun's file: 0 this one, +1 next, -1 previous (kTRB3ToNeighbour; version 11)
     uint32_t nEvents;    ///< events in the spill (without the spill-start marker)
     uint32_t nMatched;   ///< events matched to the grandfather after calibration
-    uint32_t nResets;    ///< mid-spill board resets (CAEN), repaired
+    uint32_t nResets;    ///< mid-spill board resets (CAEN); blocks not placed count in nUnpinned
     uint32_t nUnpinned;  ///< CAEN: blocks after a reset placed by the readout PC clock only (~1 ms), plus stretches whose time tag is off the triggers
     bool     isSeeded;   ///< start offset/drift from the gap seed (the grandfather counts as seeded)
     bool     isUsed;     ///< in the events (false: left out, not synced)
@@ -42,7 +42,7 @@ namespace dq {
     enum Flag : uint32_t {
       // repaired: the data are fine
       kCAENWrapped         = 1 << 0, ///< CAEN 31-bit trigger time tag wrapped in the spill, unwrapped (exact)
-      kCAENReset           = 1 << 1, ///< CAEN board(s) reset mid-spill, blocks re-anchored (readout PC clock + SSDs)
+      kCAENReset           = 1 << 1, ///< CAEN board(s) reset mid-spill; blocks after a reset placed by the readout PC clock, then on a CAEN board without resets
       kTRB3FromNeighbour   = 1 << 2, ///< TRB3 data of this spill taken from the previous/next subrun's file (DAQ misfiling)
       kGrandfatherReplaced = 1 << 3, ///< board with most events failed the seed, another board is the reference
       kSeedFailed          = 1 << 4, ///< a board didn't seed; its matching started from offset 0, drift 0
@@ -100,7 +100,7 @@ namespace dq {
       kAmbiguousSSD   = 1 << 1, ///< another trigger within ambiguousSSDDistance (default 1 us): the SSD frame's owner is not certain
       kMaskedSSDTime  = 1 << 2, ///< the SSD frame's timestamp jumped by >= 2^32 ticks and kept only its lower 32 bits
       kCAENResetGap   = 1 << 3, ///< in the gap around a mid-spill CAEN board reset
-      kCAENUnpinned   = 1 << 4, ///< in a CAEN block placed only to ~1 ms after a reset (or a spill whose resets weren't repaired)
+      kCAENUnpinned   = 1 << 4, ///< in a CAEN block placed only to ~1 ms after a reset (or a spill whose resets weren't repaired), or a stretch whose time tag is off the triggers
       // information only
       kSSDLate        = 1 << 5, ///< SSD frame later than the trigger by more than the aligned window (fhicl ssdAlignedWindow, default 75 ns): late shelf
       kSSDEarly       = 1 << 6, ///< SSD frame earlier than the trigger by more than the aligned window: early shelf

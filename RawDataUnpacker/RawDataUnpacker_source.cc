@@ -41,6 +41,7 @@
 #include "TFitResultPtr.h"
 #include "cetlib_except/exception.h"
 #include "TGraph.h"
+#include <unordered_set>
 #include "TVector.h"
 
 #include <iostream>
@@ -131,7 +132,7 @@ namespace rawdata {
     fEventFlagCounts.assign(16, 0); fEventSyncCount = 0; fEventMissingSSD = 0; fEventMissingAny = 0;
     fBoardAttachWindow = ps.get<int64_t>("boardAttachWindow",50); // CAEN and TRB3: +-
     fAmbiguousSSDDistance = ps.get<int64_t>("ambiguousSSDDistance",1000); // another trigger this close: the SSD frame's owner is not certain
-    fAmbiguousSSDMode = ps.get<std::string>("ambiguousSSDMode","flag"); // "flag" (attach, mark the event's SSD degraded), "drop" (not attached), "none"
+    fAmbiguousSSDMode = ps.get<std::string>("ambiguousSSDMode","flag"); // "flag" (attach, mark the event's SSD degraded), "drop" (not attached: the frame becomes an SSD-only event, unflagged), "none"
     if(fAmbiguousSSDMode != "flag" && fAmbiguousSSDMode != "drop" && fAmbiguousSSDMode != "none")
       throw cet::exception("RawDataUnpacker") << "ambiguousSSDMode must be flag, drop or none, not " << fAmbiguousSSDMode;
     fSSDSynced = true;
@@ -893,8 +894,8 @@ namespace rawdata {
 			if(N_blocks < 2) continue;
 
 			// reference block for the fine step (the one block fitted to the anchor; all others are placed on its
-			// line): the blocks of >= 3 events in order (a line needs 3), block 0 (the clean block before the first
-			// reset) first; the first whose anchor fit holds is used, else the first candidate (frame only). Not the
+			// line): the blocks of >= 3 events in order (pinBlocks needs >= 10 for a line), block 0 (the clean block before
+			// the first reset) first; the first whose anchor fit holds is used, else nothing is placed. Not the
 			// longest: a big block is easy to place on a small reference's line, a small block on a big one is not
 			// (2126 s50 board 4: block 0 of 9 events unplaced with the 346-event block as reference; 2533 s7 board 4
 			// with its last block, 42 203 events, as reference: half the blocks placed then 2.69 ms off the anchor-placed
@@ -931,7 +932,7 @@ namespace rawdata {
 			// fine: against the anchor (CAEN board without resets); line anchor = p0 + CAEN from the clean block (same clock)
 			size_t N_fine = 0, N_matched = 0, N_fineAnchor = 0, N_whole = 0;
 			size_t refBlock = refCandidates[0];
-			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor (the reference block counts as placed)
+			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor (the reference block counts as placed; no fit: block 0)
 			bool fitHeld = false; // the reference's line fit against the dense anchor held
 			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram, A anchor window
 			std::vector<std::string> placedNote(N_blocks); // log only: why a placement was undone
@@ -943,6 +944,7 @@ namespace rawdata {
 			const std::vector<int64_t>& ref = anchorTimes;
 			auto countersAgree = [&](size_t iblock, double a0, double a1, double win) {
 				std::vector<size_t> hit;
+				std::unordered_set<size_t> hitSet; // anchor entries already hit (a set: blocks of 40k events)
 				int64_t step = 0;
 				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
 					const double t = a0 + a1 * double(int64_t(ts[index]));
@@ -950,7 +952,7 @@ namespace rawdata {
 					above = std::min(std::max(above, size_t(1)), ref.size() - 1);
 					const size_t n = (std::abs(ref[above-1] - t) < std::abs(ref[above] - t)) ? above - 1 : above;
 					if(std::abs(ref[n] - t) > win || index >= counter.size()) continue;
-					if(std::find(hit.begin(), hit.end(), n) != hit.end()) return false;
+					if(!hitSet.insert(n).second) return false;
 					const int64_t d = (int64_t(anchorCounters[n]) - int64_t(counter[index])) & 0xFFFFFF;
 					if(!hit.empty() && d != step) return false;
 					step = d;
@@ -1919,6 +1921,7 @@ namespace rawdata {
 					if(!status.isUsed) continue;
 					std::vector<int64_t> tb(projTime[ifrag]); std::sort(tb.begin(), tb.end());
 					if(tb.size() < W) continue;
+					if(others.size() == tb.size() && ssd.empty()) continue; // nothing to compare against (the only board, no SSDs)
 					std::vector<size_t> nOk(tb.size() + 1, 0); // prefix sums: entries with a partner on another board or the SSDs
 					for(size_t i = 0; i < tb.size(); ++i) {
 						bool ok = false;
