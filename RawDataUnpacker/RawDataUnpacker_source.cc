@@ -132,9 +132,6 @@ namespace rawdata {
     fEventFlagCounts.assign(16, 0); fEventSyncCount = 0; fEventMissingSSD = 0; fEventMissingAny = 0;
     fBoardAttachWindow = ps.get<int64_t>("boardAttachWindow",50); // CAEN and TRB3: +-
     fAmbiguousSSDDistance = ps.get<int64_t>("ambiguousSSDDistance",1000); // another trigger this close: the SSD frame's owner is not certain
-    fAmbiguousSSDMode = ps.get<std::string>("ambiguousSSDMode","flag"); // "flag" (attach, mark the event's SSD degraded), "drop" (not attached: the frame becomes an SSD-only event, unflagged), "none"
-    if(fAmbiguousSSDMode != "flag" && fAmbiguousSSDMode != "drop" && fAmbiguousSSDMode != "none")
-      throw cet::exception("RawDataUnpacker") << "ambiguousSSDMode must be flag, drop or none, not " << fAmbiguousSSDMode;
     fSSDSynced = true;
     // neighbouring art files (same run, subrun -1 and +1) for misfiled TRB3 data; empty = not used
     for (int fileOffset : {-1, +1}) {
@@ -702,9 +699,12 @@ namespace rawdata {
 		// triggers, then from trigger 547 on -2 748 786 050 041 ticks, below zero, so its uint64 times wrap to ~1.8e19, where a double
 		// resolves only 2048 ns and the seed fails) is found as a jump of that difference against its sisters; each
 		// jump is taken out where it happens, so the board's clock runs on (a board off from the start is put onto
-		// the sister's clock). Needs >= 3 boards with data (the reference is the board with
-		// the fewest jumps against the others), the same number of triggers, and gaps equal within 200 ns + 10 ppm
-		// in >= 90 % of them. Everything in integers: the offsets can be ~1e19.
+		// the sister's clock). Needs >= 3 boards with data and a majority: the reference (the board off from the fewest
+		// sisters) and the sisters it agrees with must outnumber the boards off from it (4 boards: 3 against 1, a 2-2
+		// split is not repaired). The reference's own gaps must all be < 1000 s. With only 2 boards agreeing (3 boards:
+		// 2 against 1) timing can't tell which side jumped, so the third board is moved only if its own clock shows
+		// the jump (a gap >= 1000 s, as the wrapped 2598 s91 board). The same number of triggers, and gaps equal within
+		// 200 ns + 10 ppm in >= 90 % of them. Everything in integers: the offsets can be ~1e19.
 		std::vector<artdaq::Fragment::fragment_id_t> shifted;
 		const int64_t maxStep = 1000000;     // a jump of the per-trigger difference: > 1 ms
 		const int64_t maxApart = 1000000000; // a piece on the sister's clock: within 1 s
@@ -722,16 +722,25 @@ namespace rawdata {
 			return n;
 		};
 		auto isOff = [&](const std::vector<int64_t>& d) { return nJumps(d) > 0 || std::abs(d[d.size() / 2]) > maxApart; };
+		// a clock that jumped by >= 1000 s (2598 s91: -2.75e12 ticks, wrapped) can't be the reference
+		const int64_t maxGap = 1000000000000;
+		auto ownGapsSane = [&](artdaq::Fragment::fragment_id_t b) {
+			const auto& t = timestamps[b];
+			for(size_t i = 2; i < t.size(); ++i) if(std::abs(int64_t(t[i] - t[i-1])) >= maxGap) return false;
+			return true;
+		};
 		// reference: fewest sisters it is off from (same trigger count only)
 		artdaq::Fragment::fragment_id_t ref = withData[0];
 		size_t refOff = SIZE_MAX, refSame = 0;
 		for(auto b : withData) {
+			if(!ownGapsSane(b)) continue;
 			size_t nOff = 0, nSame = 0;
 			for(auto c : withData)
 				if(c != b && timestamps[c].size() == timestamps[b].size()) { ++nSame; if(isOff(diffs(b, c))) ++nOff; }
 			if(nSame >= 2 && nOff < refOff) { ref = b; refOff = nOff; refSame = nSame; }
 		}
-		if(refSame < 2 || 2 * refOff >= refSame) return shifted; // no board most sisters agree with
+		if(refSame < 2 || 1 + (refSame - refOff) <= refOff) return shifted; // no majority on the reference's clock
+		const bool weakMajority = 1 + (refSame - refOff) < 3; // only the reference and one sister agree
 		const auto& tRef = timestamps[ref];
 		for(auto b : withData) {
 			if(b == ref) continue;
@@ -743,6 +752,10 @@ namespace rawdata {
 			}
 			auto d = diffs(b, ref);
 			if(!isOff(d)) continue;
+			if(weakMajority && ownGapsSane(b)) {
+				printf("TRB3 board %d: off from board %d, but only 2 boards agree and its own clock shows no jump >= 1000 s: not moved\n", b, ref);
+				continue;
+			}
 			// pieces between jumps: [begin, end) in d (d[k] belongs to t[k+1])
 			std::vector<std::pair<size_t, size_t> > pieces;
 			for(size_t begin = 0; begin < d.size(); ) {
@@ -771,6 +784,14 @@ namespace rawdata {
 			// break; a median over whole pieces would leave their relative drift (2598 s91: 1280 ticks) at the jump
 			// step: against the previous piece as already corrected, so it is the whole offset of this piece (subtracting a
 			// running sum counted earlier jumps twice: two jumps left the third piece off by the first; PRCheck 2026-12-02)
+			// the board keeps the clock of its piece closest to the reference (2598 s91: piece 0; a glitch at trigger 1
+			// would otherwise carry every later trigger onto the glitch)
+			size_t anchor = 0;
+			int64_t anchorMedian = median(pieces[0].first, pieces[0].second);
+			for(size_t ipiece = 1; ipiece < pieces.size(); ++ipiece) {
+				const int64_t m = median(pieces[ipiece].first, pieces[ipiece].second);
+				if(std::abs(m) < std::abs(anchorMedian)) { anchor = ipiece; anchorMedian = m; }
+			}
 			size_t nMoved = 0;
 			for(size_t ipiece = 1; ipiece < pieces.size(); ++ipiece) {
 				auto [begin, end] = pieces[ipiece];
@@ -779,6 +800,11 @@ namespace rawdata {
 				for(size_t k = begin; k < end; ++k) { t[k+1] -= uint64_t(step); d[k] -= step; }
 				printf("TRB3 board %d: clock jumped %lld ticks at trigger %zu (vs board %d), triggers %zu-%zu moved back\n", b, (long long)step, begin + 1, ref, begin + 1, end);
 				++nMoved;
+			}
+			if(anchor > 0) { // back onto the anchor piece's clock
+				const int64_t back = median(pieces[anchor].first, pieces[anchor].second) - anchorMedian;
+				for(size_t k = 0; k < d.size(); ++k) { t[k+1] -= uint64_t(back); d[k] -= back; }
+				printf("TRB3 board %d: kept the clock of piece %zu (triggers %zu-%zu), the closest to board %d's\n", b, anchor, pieces[anchor].first + 1, pieces[anchor].second, ref);
 			}
 			// off from the start (no piece on the sister's clock): onto the sister's clock
 			const int64_t rest = median(0, d.size());
@@ -808,15 +834,12 @@ namespace rawdata {
 		// back in two steps:
 		//  - coarse: the readout PC's clock (fragment metadata) runs through the reset; the block's
 		//    median (host time - timestamp) against the clean block's gives the shift to ~1 ms;
-		//  - fine: first against a CAEN board without resets (the anchor: the one with most events;
-		//    same trigger, ~10 ns agreement, an entry for nearly every trigger): line anchor = p0 + p1 *
-		//    CAEN from the clean block, then per block the densest 16 ns window of (anchor - predicted),
-		//    accepted only if it is clearly better than any other offset (a block of one or two events can
-		//    fit anywhere among the anchor's triggers), searched within +-20 ms (the readout PC stamps
-		//    fragments when it reads them, so the host-clock placement can be off by more than 1 ms);
-		//    every placement must agree with the anchor's trigger counters. If every CAEN board resets there is no
-		//    anchor: nothing is placed (2026-12-02: a TRB3 or SSD anchor places on timing alone, no counters; the
-		//    TRB3 path only served spills the Good Runs List marks questionable or bad, the SSD window misplaced).
+		//  - fine: against a CAEN board without resets (the anchor: the one with most events; same
+		//    trigger, ~10 ns agreement, an entry for nearly every trigger): line anchor = p0 + p1 * CAEN
+		//    from the clean block, then per block of >= 4 events the densest 16 ns bin of (anchor -
+		//    predicted) over the whole spill, accepted only if it is clearly better than any other offset,
+		//    and only if the block's trigger counters agree with the anchor's. If every CAEN board resets
+		//    there is no anchor: nothing is placed (a TRB3 or SSD anchor would place on timing alone).
 		// Unplaced blocks keep the coarse shift and are marked CAENUnpinned. Spills without resets are
 		// unchanged. The first timestamp of a spill is always 0 (a marker, skipped in the matching).
 		const uint64_t wrap = (uint64_t(1) << 31) * 8;
@@ -934,7 +957,7 @@ namespace rawdata {
 			size_t refBlock = refCandidates[0];
 			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor (the reference block counts as placed; no fit: block 0)
 			bool fitHeld = false; // the reference's line fit against the dense anchor held
-			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram, A anchor window
+			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram
 			std::vector<std::string> placedNote(N_blocks); // log only: why a placement was undone
 			std::string refFit; // log only: reference events matched to the dense anchor at 300 ns
 			// a block placed against the CAEN anchor must also agree on the trigger counters (independent of time): its
@@ -961,8 +984,8 @@ namespace rawdata {
 				return hit.size() >= 2;
 			};
 			// window 16 ns (same clock; reference residuals of 104 691 pairs: 99.99 % within 16 ns, 92 % within 12,
-			// 72 % within 8: whole 8 ns ticks); search +-20 ms around the host-clock placement
-			const double window = 16, search = 20e6;
+			// 72 % within 8: whole 8 ns ticks)
+			const double window = 16;
 			auto pinBlocks = [&]() {
 				size_t pinned = 0;
 				fitHeld = false;
@@ -1029,7 +1052,8 @@ namespace rawdata {
 				}
 				fitHeld = true;
 				// whole-spill histogram: blocks of >= 4 events, their first 20 events against every anchor entry; the best
-				// bin must hold >= 4 and twice the next best (smaller blocks: the windowed search below)
+				// bin must hold >= 4 and twice the next best; then the counters must agree. Smaller blocks stay unplaced (a
+				// windowed search around the host-clock placement placed none of 1 114 resets in the 9 reset spills: removed)
 				for(size_t iblock = 0; iblock < N_blocks; ++iblock) {
 					size_t N_block = blockStart[iblock+1] - blockStart[iblock];
 					if(isPinned[iblock] || N_block < 4) continue;
@@ -1069,51 +1093,6 @@ namespace rawdata {
 					N_matched += bestCount;
 					isPinned[iblock] = true;
 					placedBy[iblock] = 'H';
-				}
-				for(size_t iblock = 0; iblock < N_blocks; ++iblock) {
-					if(isPinned[iblock]) continue;
-					// ref - predicted within +-search (the host-clock placement), densest window
-					std::vector<double> diffs;
-					for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
-						double predicted = p0 + p1 * ts[index];
-						auto first = std::lower_bound(ref.begin(), ref.end(), predicted - search);
-						auto last = std::upper_bound(ref.begin(), ref.end(), predicted + search);
-						for(auto it = first; it != last; ++it) diffs.push_back(*it - predicted);
-					}
-					if(diffs.empty()) continue;
-					std::sort(diffs.begin(), diffs.end());
-					size_t bestCount = 0, bestStart = 0;
-					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
-						if(j < k) j = k;
-						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
-						if(j - k > bestCount) { bestCount = j - k; bestStart = k; }
-					}
-					size_t N_block = blockStart[iblock+1] - blockStart[iblock];
-					// the best window must hold at least two events (and 3 of blocks of >= 3) and beat every window more
-					// than 2 windows away by 2x: a block of one or two events lines up with some trigger anywhere
-					size_t second = 0;
-					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
-						if(j < k) j = k;
-						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
-						if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
-					}
-					if(bestCount < std::max<size_t>(2, std::min<size_t>(3, N_block))) continue;
-					if(second * 2 > bestCount) continue;
-					double fine = 0;
-					for(size_t k = bestStart; k < bestStart + bestCount; ++k) fine += diffs[k];
-					fine /= bestCount;
-					for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
-						ts[index] = uint64_t(int64_t(ts[index]) + std::llround(fine / p1));
-					if(!countersAgree(iblock, p0, p1, window)) {
-						for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
-							ts[index] = uint64_t(int64_t(ts[index]) - std::llround(fine / p1));
-						placedNote[iblock] += (placedNote[iblock].empty() ? "" : ", ") + std::string("anchor counters disagree");
-						continue;
-					}
-					++pinned;
-					N_matched += bestCount;
-					isPinned[iblock] = true;
-					placedBy[iblock] = 'A';
 				}
 				return pinned;
 			};
@@ -1961,9 +1940,6 @@ namespace rawdata {
 				fSyncQuality.missingDetectors = 1u << emph::geo::SSD;
 				for(const auto& b : fSyncQuality.boards) fSyncQuality.missingDetectors |= b.detectors;
 			}
-			std::cout << fSyncQuality << std::endl;
-			art::put_product_in_principal(std::make_unique<emph::dq::SyncQuality>(fSyncQuality), *outSR, "raw", "TimeSync");
-
 			{// limit scope of punch card
 				std::cout << "Preparing punch card" << std::endl;
 				// Punch card of each CAEN, TRB3 and the SSDs: indices of the entries not yet in an event, in time order
@@ -1977,10 +1953,9 @@ namespace rawdata {
 				// Attach windows: an entry B joins the event of A when lo <= tA - tB <= hi (ns). SSD frames come up to
 				// ~2 BCO ticks late (and some early) at high rate, so their window is asymmetric (SSD late = negative).
 				// SSD frames attached to a trigger with another trigger within fAmbiguousSSDDistance: owner not certain;
-				// "flag" = attach and mark the event's SSD degraded (EventSync), "drop" = leave the frame unattached.
+				// attached, and the event's SSD marked degraded (EventSync kAmbiguousSSD).
 				fSSDAmbiguous.assign(fSSDSynced ? fSSDRawDigits.size() : 0, false);
 				size_t nAmbiguous = 0;
-				const bool ambigFlag = fAmbiguousSSDMode == "flag", ambigDrop = fAmbiguousSSDMode == "drop";
 
 				std::cout << "Time to stack the events" << std::endl;
 				for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
@@ -2010,12 +1985,11 @@ namespace rawdata {
 								if(d < lo) break; // later entries are even further away
 								if(std::llabs(d) < bestAbs) { bestAbs = std::llabs(d); closest = jt; }
 							}
-							if(closest != card.end() && fragB == ssdId && (ambigFlag || ambigDrop)) {
+							if(closest != card.end() && fragB == ssdId) {
 								auto lo2 = std::lower_bound(timesA.begin(), timesA.end(), tsA - fAmbiguousSSDDistance);
 								auto hi2 = std::upper_bound(timesA.begin(), timesA.end(), tsA + fAmbiguousSSDDistance);
 								if(hi2 - lo2 > 1) { // another trigger (entry of board A) within the distance
 									++nAmbiguous;
-									if(ambigDrop) continue;
 									fSSDAmbiguous[*closest] = true;
 								}
 							}
@@ -2030,9 +2004,13 @@ namespace rawdata {
 						eventStack.push_back(std::make_pair(tsA, event));
 					}
 				}
-				if(ambigFlag || ambigDrop)
-					printf("SSD frames with another trigger within %ld ns: %zu (%s)\n", (long)fAmbiguousSSDDistance, nAmbiguous, fAmbiguousSSDMode.c_str());
+				printf("SSD frames with another trigger within %ld ns: %zu (flag)\n", (long)fAmbiguousSSDDistance, nAmbiguous);
 			}
+			// the spill summary after the event building's checks, so its degraded detectors hold every event's
+			if(!fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour) && std::find(fSSDAmbiguous.begin(), fSSDAmbiguous.end(), true) != fSSDAmbiguous.end())
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDAmbiguous;
+			std::cout << fSyncQuality << std::endl;
+			art::put_product_in_principal(std::make_unique<emph::dq::SyncQuality>(fSyncQuality), *outSR, "raw", "TimeSync");
 			// Difference of Differences Metric
 			for(auto fragId: fFragId) {
 				if(fragId == fragIdGrandfather) fragId = ssdId;

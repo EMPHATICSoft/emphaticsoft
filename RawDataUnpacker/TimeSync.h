@@ -376,7 +376,10 @@
 		const double maxDrift = 50e-6;         // end windows: allowed offset change per ns of span (50 ppm)
 		const double offsetAgree = 5e3;        // ns: start windows must agree among themselves
 
+		// time order (a CAEN grandfather with unplaced reset blocks is out of order): the dead-time filter, the gap
+		// pattern and the refinement's binary search all need it
 		std::vector<double> grandfather(grandfatherIn.begin(), grandfatherIn.end());
+		std::sort(grandfather.begin(), grandfather.end());
 		std::vector<double> child(childIn.begin(), childIn.end());
 		if(child.size() < N_window + 2 || grandfather.size() < N_window + 2) return {0, 0, 1};
 
@@ -512,9 +515,7 @@
 		double timeOffset = 0, scale = 1;
 		if(!fitLine(fitChild, fitGrand, timeOffset, scale)) return {0, 0, 1};
 
-		// refine: nearest grandfather event of every child event, refit, tighter each time (sorted copy: a CAEN
-		// grandfather with unplaced reset blocks is out of order)
-		std::sort(grandfather.begin(), grandfather.end());
+		// refine: nearest grandfather event of every child event, refit, tighter each time
 		uint64_t N_matched = 0;
 		for(double matchWindow : {5e3, 1e3, 300.0}) {
 			fitChild.clear();

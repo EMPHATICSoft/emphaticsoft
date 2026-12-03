@@ -106,7 +106,6 @@ namespace emph {
       int64_t fSSDAttachLow, fSSDAttachHigh; // event building window for SSD frames (ns)
       int64_t fBoardAttachWindow;            // event building window for CAEN / TRB3 (+-, ns)
       int64_t fAmbiguousSSDDistance;         // ns
-      std::string fAmbiguousSSDMode;         // flag, drop, none
       bool    fSSDSynced;
       int     fVerbosity;
       int     fNumWaveFormPlots;
@@ -182,7 +181,7 @@ namespace emph {
       std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> > fFragTimestamps;
       std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint32_t> > fCAENEventCounter; // V1720 header event counter (restarts at 1 when a board is reset)
       std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> > fCAENHostTime;     // readout PC clock per event (ns), from the fragment metadata
-		std::vector<std::pair<uint64_t, std::vector<std::pair<uint64_t,uint64_t>>>> eventStack;
+		std::vector<std::pair<int64_t, std::vector<std::pair<uint64_t,uint64_t>>>> eventStack; // event time on the grandfather line (signed: SSD frames before the spill-start marker are < 0)
 
       //std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> > fFragTimestampsCorrected;
 
