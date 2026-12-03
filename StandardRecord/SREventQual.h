@@ -30,6 +30,7 @@ namespace caf
     bool         hassyncinfo;      ///< Was the time-sync record found?
     unsigned int notsynceddets;    ///< Detectors with no readout in this event (time sync / DAQ): no hits from them
     unsigned int syncdegradeddets; ///< Detectors whose hits may be missing or misassigned in this event
+    unsigned int syncmissingdets;  ///< Detectors synced in this spill but with no entry in this event (dead time, buffer, stopped recording)
 
     void setDefault();
   };

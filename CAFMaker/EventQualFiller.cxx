@@ -31,6 +31,7 @@ namespace caf
     stdrec.evtqual.hassyncinfo      = eventqual->hasSyncInfo;
     stdrec.evtqual.notsynceddets    = eventqual->notSyncedDetectors;
     stdrec.evtqual.syncdegradeddets = eventqual->syncDegradedDetectors;
+    stdrec.evtqual.syncmissingdets  = eventqual->syncMissingDetectors;
 
   }
 

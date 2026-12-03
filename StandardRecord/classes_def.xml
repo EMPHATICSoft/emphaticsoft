@@ -39,7 +39,8 @@
   <version ClassVersion="10" checksum="1710063260"/>
  </class>
 
- <class name="caf::SREventQual" ClassVersion="13" >
+ <class name="caf::SREventQual" ClassVersion="14" >
+  <version ClassVersion="14" checksum="2673512879"/>
   <version ClassVersion="13" checksum="1664456520"/>
   <version ClassVersion="12" checksum="228663304"/>
   <version ClassVersion="11" checksum="660893695"/>

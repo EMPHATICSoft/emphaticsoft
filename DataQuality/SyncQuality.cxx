@@ -94,7 +94,8 @@ namespace dq {
     uint32_t mask = partialDetectors();
     for (const auto& b : boards) {
       if (!b.isUsed) continue;
-      if (b.nUnpinned > 0 || (b.fragId == ssdId && (flags & kSSDTimestampMasked))) mask |= b.detectors;
+      // resets: the gap around each reset (EventSync kCAENResetGap), even when every block was placed
+      if (b.nResets > 0 || b.nUnpinned > 0 || (b.fragId == ssdId && (flags & (kSSDTimestampMasked | kSSDAmbiguous)))) mask |= b.detectors;
     }
     return mask;
   }
@@ -121,7 +122,8 @@ namespace dq {
   {
     static const char* names[] = {"CAENWrapped", "CAENReset", "TRB3FromNeighbour", "GrandfatherReplaced", "SeedFailed",
                                   "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked",
-                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage", "TRB3ClockShifted", "TRB3ToNeighbour"};
+                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage", "TRB3ClockShifted", "TRB3ToNeighbour",
+                                  "SSDAmbiguous"};
     o << "Sync status: flags 0x" << std::hex << s.flags << std::dec << " (";
     bool isFirst = true;
     for (size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) {

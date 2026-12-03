@@ -259,6 +259,7 @@ namespace emph {
           eventqual->hasSyncInfo = true;
           eventqual->notSyncedDetectors = eventsync->notSyncedDetectors;
           eventqual->syncDegradedDetectors = eventsync->degradedDetectors;
+          eventqual->syncMissingDetectors = eventsync->missingDetectors;
       }
 
       evt.put(std::move(eventqual));

@@ -63,7 +63,9 @@ namespace dq {
       // repaired (bit added later)
       kTRB3ClockShifted    = 1 << 14, ///< a TRB3 board's clock jumped against its sister TRB3 boards' (same triggers; e.g. 2598 s91 board 104 from trigger 547 on: -2.75e12 ticks, wrapped below zero); the pieces after the jumps moved back onto its own clock
       // moved (bit added later): this file's TRB3 data belong to the next subrun's spill (DAQ misfiling after a beamless spill)
-      kTRB3ToNeighbour     = 1 << 15  ///< no CAEN data in this spill, and this file's TRB3 data seed against the next file's CAEN: the next subrun uses them (there kTRB3FromNeighbour); here no events, flags = this bit only, missingDetectors = every detector, TRB3 boards fileOffsetTo = +1
+      kTRB3ToNeighbour     = 1 << 15, ///< no CAEN data in this spill, and this file's TRB3 data seed against the next file's CAEN: the next subrun uses them (there kTRB3FromNeighbour); here no events, flags = this bit only, missingDetectors = every detector, TRB3 boards fileOffsetTo = +1
+      // degraded (bit added later)
+      kSSDAmbiguous        = 1 << 16  ///< SSD frames attached to a trigger with another trigger within ambiguousSSDDistance (default 1 us): those events' SSD degraded (EventSync kAmbiguousSSD)
     };
     static constexpr uint32_t kLossFlags = kCAENResetUnpinned | kTRB3Missing | kBoardDropped | kSSDNotSynced; ///< kSSDTimestampMasked keeps the events (degraded, not lost)
 
@@ -82,7 +84,7 @@ namespace dq {
     // is lost only if none of its boards is in the events, otherwise it is partial.
     uint32_t lostDetectors() const;     ///< no readout of the detector in the events: no hits from it at all
     uint32_t partialDetectors() const;  ///< part of the detector's readout missing (in every event of the spill)
-    uint32_t degradedDetectors() const; ///< partial, or some events affected (CAEN resets, masked SSD timestamps); per event see EventSync
+    uint32_t degradedDetectors() const; ///< partial, or some events affected (CAEN resets, unplaced CAEN data, masked SSD timestamps, ambiguous SSD frames): every detector any event's EventSync::degradedDetectors can hold
 
     friend std::ostream& operator << (std::ostream& o, const SyncQuality& s);
   };

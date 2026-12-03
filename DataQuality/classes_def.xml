@@ -4,7 +4,8 @@
 <!--  lines and for all objects that are data members of those objects.-->
 
 <lcgdict>
-  <class name="emph::dq::EventQuality"  ClassVersion="15">
+  <class name="emph::dq::EventQuality"  ClassVersion="16">
+   <version ClassVersion="16" checksum="1171080920"/>
    <version ClassVersion="15" checksum="1274678086"/>
    <version ClassVersion="14" checksum="1659176615"/>
    <version ClassVersion="13" checksum="3441039735"/>

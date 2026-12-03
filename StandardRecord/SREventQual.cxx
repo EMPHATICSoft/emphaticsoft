@@ -22,7 +22,8 @@ namespace caf
     trigcoinc(std::numeric_limits<int>::signaling_NaN()),
     hassyncinfo(false),
     notsynceddets(0),
-    syncdegradeddets(0)
+    syncdegradeddets(0),
+    syncmissingdets(0)
   {
   }
 
