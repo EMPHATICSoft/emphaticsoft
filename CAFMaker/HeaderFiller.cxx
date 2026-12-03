@@ -6,6 +6,7 @@
 
 #include "CAFMaker/HeaderFiller.h"
 #include "DataQuality/SpillQuality.h"
+#include "DataQuality/SyncQuality.h"
 #include "RecoBase/Spill.h"
 
 namespace caf
@@ -42,6 +43,19 @@ namespace caf
     catch(...) {
       std::cout << "No spill info object found!  That's ok if this is MC" 
 		<< std::endl;
+    }
+
+    // time sync of the spill (absent in files unpacked before the SyncQuality product, and in MC)
+    hdr.hassyncinfo = false;
+    hdr.synccomplete = false;
+    hdr.syncflags = hdr.notsynceddets = hdr.syncdegradeddets = 0;
+    art::Handle<emph::dq::SyncQuality> syncqual;
+    if(!fSyncQualLabel.empty() && sr.getByLabel(fSyncQualLabel, syncqual) && syncqual.isValid()) {
+      hdr.hassyncinfo      = true;
+      hdr.synccomplete     = syncqual->isComplete();
+      hdr.syncflags        = syncqual->flags;
+      hdr.notsynceddets    = syncqual->lostDetectors();
+      hdr.syncdegradeddets = syncqual->degradedDetectors();
     }
 
     art::Handle<emph::dq::SpillQuality> spillqual;

@@ -24,9 +24,9 @@ source:
   channelMapFileName: "ChannelMap_Mar23.txt"
   SSDFilePrefix: "/exp/emph/data/users/lackey32/unpack1c/ssdMerged/"
   readSSDData:  true
+  SSDFromRun:   true  # misnumbered SSD files: a spill whose SSD file does not seed takes its SSD events from the run's SSD files (flag SSDFromRun)
   readTRB3Data: true
   readCAENData: true
-  firstSubRunHasExtraTrigger: true
   # Number of Front End Readouts for SSD merging
   NFER: 5
   # SSD clock factor
