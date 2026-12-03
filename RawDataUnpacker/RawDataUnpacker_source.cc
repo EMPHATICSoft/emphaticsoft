@@ -673,8 +673,8 @@ namespace rawdata {
 	bool Unpacker::fixSSDTimestamps() {
 		// The first SSD event is usually the trigger ~1.4 s before the beam, the same trigger as the CAEN
 		// boards' first event (timestamp 0); like theirs, it is kept and skipped in the matching (index 0).
-		// Some SSD files start with SSD-only triggers from between the spills (no hits; e.g. 2426 s75: 27
-		// over the 41 s before the beam); they match nothing.
+		// Some SSD files start with SSD-only triggers from between the spills (no hits, up to ~40 s
+		// before the beam); they match nothing.
 		bool isJittery = false;
 		fSSDMasked.assign(fSSDRawDigits.size(), false);
 		if(fSSDRawDigits.empty()) return false;
@@ -695,15 +695,14 @@ namespace rawdata {
 	std::vector<artdaq::Fragment::fragment_id_t> Unpacker::fixTRB3Timestamps(std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
 									     const std::vector<artdaq::Fragment::fragment_id_t>& boards) {
 		// The TRB3 boards record the same triggers, so per trigger the difference of two boards' timestamps changes
-		// only slowly (offset + few-ppm drift). A board whose clock steps mid-spill (2598 s91 board 104: right for 546
-		// triggers, then from trigger 547 on -2 748 786 050 041 ticks, below zero, so its uint64 times wrap to ~1.8e19, where a double
-		// resolves only 2048 ns and the seed fails) is found as a jump of that difference against its sisters; each
+		// only slowly (offset + few-ppm drift). A board whose clock steps mid-spill (possibly below zero, so its
+		// uint64 times wrap to ~1.8e19, where a double resolves only 2048 ns and the seed fails) is found as a jump of that difference against its sisters; each
 		// jump is taken out where it happens, so the board's clock runs on (a board off from the start is put onto
 		// the sister's clock). Needs >= 3 boards with data and a majority: the reference (the board off from the fewest
 		// sisters) and the sisters it agrees with must outnumber the boards off from it (4 boards: 3 against 1, a 2-2
 		// split is not repaired). The reference's own gaps must all be < 1000 s. With only 2 boards agreeing (3 boards:
 		// 2 against 1) timing can't tell which side jumped, so the third board is moved only if its own clock shows
-		// the jump (a gap >= 1000 s, as the wrapped 2598 s91 board). The same number of triggers, and gaps equal within
+		// the jump (a gap >= 1000 s). The same number of triggers, and gaps equal within
 		// 200 ns + 10 ppm in >= 90 % of them. Everything in integers: the offsets can be ~1e19.
 		std::vector<artdaq::Fragment::fragment_id_t> shifted;
 		const int64_t maxStep = 1000000;     // a jump of the per-trigger difference: > 1 ms
@@ -722,7 +721,7 @@ namespace rawdata {
 			return n;
 		};
 		auto isOff = [&](const std::vector<int64_t>& d) { return nJumps(d) > 0 || std::abs(d[d.size() / 2]) > maxApart; };
-		// a clock that jumped by >= 1000 s (2598 s91: -2.75e12 ticks, wrapped) can't be the reference
+		// a clock that jumped by >= 1000 s (e.g. wrapped below zero) can't be the reference
 		const int64_t maxGap = 1000000000000;
 		auto ownGapsSane = [&](artdaq::Fragment::fragment_id_t b) {
 			const auto& t = timestamps[b];
@@ -781,10 +780,10 @@ namespace rawdata {
 				return v[v.size() / 2];
 			};
 			// each jump measured where it happens (10 triggers on each side), so the board's clock runs on without a
-			// break; a median over whole pieces would leave their relative drift (2598 s91: 1280 ticks) at the jump
+			// break; a median over whole pieces would leave their relative drift at the jump
 			// step: against the previous piece as already corrected, so it is the whole offset of this piece (subtracting a
 			// running sum counted earlier jumps twice: two jumps left the third piece off by the first; PRCheck 2026-12-02)
-			// the board keeps the clock of its piece closest to the reference (2598 s91: piece 0; a glitch at trigger 1
+			// the board keeps the clock of its piece closest to the reference (a glitch at trigger 1
 			// would otherwise carry every later trigger onto the glitch)
 			size_t anchor = 0;
 			int64_t anchorMedian = median(pieces[0].first, pieces[0].second);
@@ -822,21 +821,21 @@ namespace rawdata {
 
 	bool Unpacker::fixCAENTimestamps() {
 		// The V1720 timestamps come from a 31-bit counter with 8 ns ticks, so they wrap every
-		// 2^31 * 8 ns = 17.18 s, which can fall inside a spill (e.g. run 2126 subrun 50: every
-		// board steps back by 17.147 s at the same trigger). Unwrap each board in file order:
+		// 2^31 * 8 ns = 17.18 s, which can fall inside a spill (every board steps back
+		// at the same trigger). Unwrap each board in file order:
 		// a wrap shows up as a step back of 17.18 s minus the gap to the next trigger (gaps are
 		// at most ~5.3 s, after the spill), so a step back of more than 10 s is a wrap.
 		//
-		// Board resets: in some spills (e.g. 2128 s33, 2118 s46, 2126 s10) the boards are reset
+		// Board resets: in some spills the boards are reset
 		// mid-spill: the header event counter starts again at 1 and the trigger time tag restarts
 		// from 0, so every event after a reset is labelled "spill start + time since the reset"
-		// (blocks of events seconds off, overlapping each other). Each block after a reset is put
-		// back in two steps:
+		// (blocks of events seconds off, overlapping each other). Each block is put back in two steps
+		// (block 0 too, when it is not the reference):
 		//  - coarse: the readout PC's clock (fragment metadata) runs through the reset; the block's
 		//    median (host time - timestamp) against the clean block's gives the shift to ~1 ms;
 		//  - fine: against a CAEN board without resets (the anchor: the one with most events; same
-		//    trigger, ~10 ns agreement, an entry for nearly every trigger): line anchor = p0 + p1 * CAEN
-		//    from the clean block, then per block of >= 4 events the densest 16 ns bin of (anchor -
+		//    trigger, ~10 ns agreement, an entry for nearly every trigger): line anchor = p0 + CAEN (offset
+		//    only) from the reference block, then per block of >= 4 events the densest 16 ns bin of (anchor -
 		//    predicted) over the whole spill, accepted only if it is clearly better than any other offset,
 		//    and only if the block's trigger counters agree with the anchor's. If every CAEN board resets
 		//    there is no anchor: nothing is placed (a TRB3 or SSD anchor would place on timing alone).
@@ -919,10 +918,8 @@ namespace rawdata {
 			// reference block for the fine step (the one block fitted to the anchor; all others are placed on its
 			// line): the blocks of >= 3 events in order (pinBlocks needs >= 10 for a line), block 0 (the clean block before
 			// the first reset) first; the first whose anchor fit holds is used, else nothing is placed. Not the
-			// longest: a big block is easy to place on a small reference's line, a small block on a big one is not
-			// (2126 s50 board 4: block 0 of 9 events unplaced with the 346-event block as reference; 2533 s7 board 4
-			// with its last block, 42 203 events, as reference: half the blocks placed then 2.69 ms off the anchor-placed
-			// ones). Before: block 0 only, none if it held < 3 events (2126 s50 board 5: 2, 11, 337 -> block 1). The frame stays block 0's: the coarse step uses its host-clock baseline, and a
+			// longest: a big block is easy to place on a small reference's line, a small block on a big one is not.
+			// Before: block 0 only, none if it held < 3 events. The frame stays block 0's: the coarse step uses its host-clock baseline, and a
 			// block placed before 0 moves the board up.
 			auto blockSize = [&](size_t iblock) { return blockStart[iblock+1] - blockStart[iblock]; };
 			std::vector<size_t> refCandidates;
@@ -952,7 +949,7 @@ namespace rawdata {
 					ts[index] = uint64_t(int64_t(ts[index]) + shift);
 			}
 
-			// fine: against the anchor (CAEN board without resets); line anchor = p0 + CAEN from the clean block (same clock)
+			// fine: against the anchor (CAEN board without resets); line anchor = p0 + CAEN from the reference block (same clock)
 			size_t N_fine = 0, N_matched = 0, N_fineAnchor = 0, N_whole = 0;
 			size_t refBlock = refCandidates[0];
 			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor (the reference block counts as placed; no fit: block 0)
@@ -1031,14 +1028,14 @@ namespace rawdata {
 						}
 					}
 					// against a CAEN anchor (same clock: 0.000 ppm in every seed) only the offset is fitted; a free slope
-					// from a short reference (2126 s50 board 4: 9 events over a few ms) is unconstrained and misplaces
+					// from a short reference (a few events over a few ms) is unconstrained and misplaces
 					// every block seconds away
 					if(!fitCAEN.empty()) {
 						double sum = 0;
 						for(size_t k = 0; k < fitCAEN.size(); ++k) sum += fitRef[k] - fitCAEN[k];
 						p0 = sum / fitCAEN.size(); p1 = 1;
 					}
-					// the anchor must hold a partner for at least half the clean block's events
+					// the anchor must hold a partner for at least half the reference block's events
 					if(matchWindow == 300.0) {
 						std::vector<double> absRes;
 						for(size_t k = 0; k < fitCAEN.size(); ++k) absRes.push_back(std::abs(fitRef[k] - (p0 + p1 * fitCAEN[k])));
@@ -1096,7 +1093,7 @@ namespace rawdata {
 				}
 				return pinned;
 			};
-			// anchor: a CAEN board without resets (none: nothing placed, every block after the reference stays unplaced)
+			// anchor: a CAEN board without resets (none: nothing placed, every block after block 0 stays unplaced)
 			// a failed anchor fit changes no times: the next candidate is tried; none holds -> nothing placed, every block after
 			// block 0 CAENUnpinned (also when block 0 has < 3 events and block 1 is the first candidate)
 			const bool caenAnchor = haveAnchor && anchorId != fragId;
@@ -1254,14 +1251,14 @@ namespace rawdata {
 			found = true;
 			break;
 		}
-		// Misnumbered SSD files (DAQ; e.g. low-rate runs 1013-1024: one spill over several SSD files, or one file
+		// Misnumbered SSD files (DAQ; low-rate runs: one spill over several SSD files, or one file
 		// for the whole run): this subrun's SSD events seed against no board, or there are none. With SSDFromRun
 		// the run's SSD files (every Run<run>_<k>.dat next to this subrun's) are read as one stream (the SSD clock
 		// counts on through the run), cut at beam gaps (>= 1 s, or a step back), and each piece is seeded against
 		// the board. The best piece that seeds, with the SSD events from 2 s before it (the pre-beam trigger) to
 		// 1 s after it, replaces this subrun's SSD events, which are then seeded as usual. Timestamps are read
 		// first; only the chosen events keep their hits.
-		// No CAEN data in this spill but a spill of TRB3 data (2159 s13, 2160 s27, 2163 s50: the subrun before is near-empty):
+		// No CAEN data in this spill but a spill of TRB3 data (the subrun before is near-empty):
 		// after a beamless spill the DAQ files the next spill's TRB3 data here, and the next subrun takes them
 		// (kTRB3FromNeighbour). Checked here: this file's TRB3 board with most triggers is seeded against the next
 		// file's CAEN. If it seeds, the TRB3 data are the next spill's (kTRB3ToNeighbour): no SSD from run (it would
@@ -1299,8 +1296,8 @@ namespace rawdata {
 			}
 			printf("SSD from run: %zu SSD files of run %d, %zu events\n", files.size(), fRun, runEvents.size());
 			const double beamGap = 1e9 / fBCOx; // ticks
-			// High BCO glitches: in late files of runs 1014 and 1022 some events seen only by FER1-3 carry a High BCO
-			// one off from FER0's, i.e. exactly 2^32 ticks (644.2 s) late or early (Run1022_37.dat: 11 events). Cutting
+			// High BCO glitches: in late files of some low-rate runs some events seen only by FER1-3 carry a High BCO
+			// one off from FER0's, i.e. exactly 2^32 ticks (644.2 s) late or early. Cutting
 			// at them would split a spill; an event whose step from the previous one is +-2^32 plus less than a beam gap
 			// is put back here (fixSSDTimestamps masks the same events in the chosen piece: kMaskedSSDTime).
 			const int64_t highBCOStep = int64_t(1) << 32;
@@ -1431,7 +1428,7 @@ namespace rawdata {
 		}
 
 		// Misfiled TRB3 data (DAQ): after beamless spills a subrun's file can hold the next spill's TRB3
-		// data, so this spill's are in the previous file (e.g. 2118 s32-s56), or none at all. A TRB3 board
+		// data, so this spill's are in the previous file, or none at all. A TRB3 board
 		// that doesn't seed here, or is missing here, takes the data of the first neighbouring file
 		// (previous, then next) that seeds against the grandfather.
 		bool needNeighbours = !unseededTRB3.empty() || fTRB3FragIds.empty();
@@ -1880,11 +1877,11 @@ namespace rawdata {
 			}
 			// Time-tag check of every CAEN board: an entry agrees when any other board (CAEN or TRB3) has an entry within
 			// boardAttachWindow, or an SSD frame lies within the SSD attach window. Where fewer than 20 % of 50 consecutive
-			// entries agree (clean data ~95 %, chance ~0.02 %), the board's time tag no longer follows the triggers, e.g.
-			// 2128 s33 board 1 from event ~1 547: a time-tag break without a counter reset. Those stretches are marked
+			// entries agree (clean data ~95 %, chance ~0.02 %), the board's time tag no longer follows the triggers
+			// (a time-tag break without a counter reset). Those stretches are marked
 			// CAENUnpinned (their entries end up in events of their own); nothing is moved. Any other board, not only the
 			// grandfather: the grandfather alone goes quiet at times (CAEN dead time at high rate, TRB3 missing), and every
-			// other board would look off the triggers there (2026-12-02: 2142 s25, 2546 s12, 2685 s2, 2693 s6, 2696 s8).
+			// other board would look off the triggers there.
 			{
 				const size_t W = 50;
 				std::vector<std::pair<int64_t,size_t> > others; // (time, board index) of every used board's entries

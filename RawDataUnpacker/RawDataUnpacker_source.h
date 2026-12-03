@@ -72,8 +72,8 @@ namespace emph {
 
       bool    fixSSDTimestamps();
       bool    fixCAENTimestamps();
-      // TRB3 boards whose clock jumps against their sister TRB3 boards' (same triggers): pieces after the jumps moved
-      // back onto the board's own clock; returns the boards moved (kTRB3ClockShifted)
+      // TRB3 boards whose clock jumps against their sister TRB3 boards' (same triggers): each jump taken out, the board keeps
+      // the clock of its piece closest to the reference; >= 3 boards, majority; returns the boards moved (kTRB3ClockShifted)
       std::vector<artdaq::Fragment::fragment_id_t> fixTRB3Timestamps(std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
 								      const std::vector<artdaq::Fragment::fragment_id_t>& boards);
       bool    determineGrandfather();
@@ -155,7 +155,7 @@ namespace emph {
 	std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::vector<emph::rawdata::TRB3RawDigit> > > digits;
 	std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> > timestamps;
 	std::vector<artdaq::Fragment::fragment_id_t> boards;
-	std::vector<artdaq::Fragment::fragment_id_t> shifted; // boards put onto a sister's clock (fixTRB3Timestamps)
+	std::vector<artdaq::Fragment::fragment_id_t> shifted; // boards whose clock was repaired (fixTRB3Timestamps)
       };
       std::vector<TRB3Neighbour> fTRB3Neighbours;
 
@@ -164,7 +164,7 @@ namespace emph {
       std::vector<bool> fSSDMasked; // SSD events whose timestamp kept only its lower 32 bits (fixSSDTimestamps)
       std::vector<bool> fSSDAmbiguous; // SSD events attached to a trigger that has another trigger close by (owner not certain)
       std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::tuple<int64_t,int64_t,uint16_t> > > fSuspectSpans; // board time: reset gaps, unpinned blocks (EventSync flag)
-      std::vector<std::tuple<int64_t,int64_t,uint32_t,uint16_t> > fSuspectWindows; // the same in grandfather time, with the board's detectors and the EventSync flag
+      std::vector<std::tuple<int64_t,int64_t,uint32_t,uint16_t> > fSuspectWindows; // the same in grandfather time, plus time-tag-off CAEN stretches; with the board's detectors and the EventSync flag
       int64_t fSSDAlignedLow, fSSDAlignedHigh;  // ns: SSD frames with event time - SSD time outside are late / early (EventSync)
       int64_t fPrevEventTime;                    // time of the previous event of the spill (EventSync dtPrevTrigger)
       bool    fHavePrevEvent;

@@ -30,8 +30,8 @@ namespace emph {
       // Time sync (from the unpacker's EventSync; why: the spill's SyncQuality flags). Masks: bit (1 << emph::geo::DetectorType)
       bool     hasSyncInfo;          ///< Was the time-sync record found? (false for files unpacked before it existed)
       uint32_t notSyncedDetectors;   ///< Detectors with no readout in this event because of the time sync / DAQ: no hits from them, whatever the beam did
-      uint32_t syncDegradedDetectors;///< Detectors whose hits may be missing or misassigned in this event (part of the readout missing, board reset, masked SSD timestamp)
-      uint32_t syncMissingDetectors; ///< Detectors synced in this spill but with no entry in this event (not recorded: dead time, buffer full, stopped recording); not a sync problem, so not in isSyncComplete
+      uint32_t syncDegradedDetectors;///< Detectors whose hits may be missing or misassigned in this event (part of the readout missing, board reset, unplaced CAEN data, masked SSD timestamp, ambiguous SSD frame)
+      uint32_t syncMissingDetectors; ///< Detectors synced in this spill but with no entry in this event (not recorded, or not attached to this trigger); not in isSyncComplete
 
       bool isDetectorSynced(int det) const { return !((notSyncedDetectors | syncDegradedDetectors) & (1u << det)); }
       bool isSyncComplete()          const { return hasSyncInfo && !(notSyncedDetectors | syncDegradedDetectors); }

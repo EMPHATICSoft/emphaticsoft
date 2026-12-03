@@ -337,11 +337,11 @@ namespace ssd {
 		   << " counter offset " << off << " (" << matched << " of " << compared << " trigger gaps match " << ref << ")" << endl;
 	  }
 
-	// Drift fix (low-rate Phase 1b runs 1014-1022): some boards' file numbering runs ahead of or behind FER0's by several
-	// files (1014 file 7: FER0 triggers 1236-1517, FER1 687-892, FER2 1854-2313), more than the N-1..N+1 files read above.
-	// A board is drifted when its own file has >= 20 triggers, under half of them in FER0's range, and no verified counter
+	// Drift fix (low-rate runs): some boards' file numbering runs ahead of or behind FER0's by several
+	// files, more than the N-1..N+1 files read above.
+	// A board is drifted when its own file's trigger range spans >= 20, under half of it inside FER0's range, and no verified counter
 	// offset explains it. Its files up to kDriftSearch away are searched; those holding triggers in FER0's range (and the
-	// files between, so the High BCO carry runs file by file) replace its buffers, and the offset is checked again.
+	// files between, at least N-1..N+1, so the High BCO carry runs file by file) replace its buffers, and the offset is checked again.
 	const int curSub = atoi(subrunNumber_.c_str());
 	for (unsigned int s = 1; s < stationNames_.size(); s++)
 	  {
@@ -449,7 +449,7 @@ namespace ssd {
 	      const std::vector<std::string>& boardBufs = boardBuffers_[stationName];
 	      for (size_t ib = 0; ib < boardBufs.size(); ++ib) {
 	      const std::string& data = boardBufs[ib];
-	      // Timestamp fix: subrun of this buffer ({previous, current, next}) and the High BCO bits it starts with.
+	      // Timestamp fix: subrun of this buffer (N-1..N+1; drifted boards: more) and the High BCO bits it starts with.
 	      const int fileSub = boardBufferSubs_[stationName][ib];
 	      uint64_t highBco = 0;
 	      {
