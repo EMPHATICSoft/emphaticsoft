@@ -71,6 +71,12 @@ namespace kalman {
 
     void SetVerbosity(int v) { fVerbosity = v; }
     void SetBField(emph::MagneticField* field) { fBfield = field; }
+    // With sign +/-1, state component 4 is log(|q/p|), not q/p.
+    // Sign 0 retains the conventional unconstrained q/p state.
+    void SetChargeSign(int sign);
+    double QOverP(const KStateVec& state) const;
+    // Transport a state without applying material noise or a measurement.
+    KStateVec PropagateState(const KStateVec& state, double zStart, double zEnd);
     // Straight-line tracking without a field map (for unit tests).
     void SetFieldFree(bool b) { fFieldFree = b; }
     // Replaces the field map by a function B(pos) in kGauss, valid for
@@ -141,6 +147,7 @@ namespace kalman {
                                  KLSMeasurement& meas);
   private:
     int fVerbosity;
+    int fChargeSign = 0;
     emph::MagneticField* fBfield;
 //    emph::geo::Geometry* fGeo;
     std::vector<KLSMeasurement> fMeasurements;

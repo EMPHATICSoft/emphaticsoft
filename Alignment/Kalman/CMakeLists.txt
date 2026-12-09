@@ -1,4 +1,4 @@
-cet_make_library(SOURCE KAlignFilter.cxx KAlignParameters.cxx KAlignDerivatives.cxx KAlignConstants.cxx
+cet_make_library(SOURCE KAlignFilter.cxx KAlignParameters.cxx KAlignDerivatives.cxx KAlignConstants.cxx BeamProfileFit.cxx
   LIBRARY_NAME KAlignFilter
 )
 
@@ -17,6 +17,24 @@ cet_build_plugin(KalmanAlign art::module
     ROOT::Core
     ROOT::Geom
     ROOT::Tree
+  BASENAME_ONLY
+)
+
+cet_build_plugin(BeamProfileAlign art::module
+  LIBRARIES REG
+    KAlignFilter
+    AlignService_service
+    Align
+    KalmanReco
+    RecoBase
+    GeometryService_service
+    DetGeoMapService_service
+    MagneticFieldService_service
+    art_root_io::TFileService_service
+    messagefacility::MF_MessageLogger
+    ROOT::Core
+    ROOT::Geom
+    ROOT::Hist
   BASENAME_ONLY
 )
 
@@ -55,4 +73,10 @@ cet_test(test_KAlignConstants
   USE_BOOST_UNIT
   LIBRARIES PRIVATE
     KAlignFilter
+)
+
+cet_test(test_BeamProfileFit
+  SOURCE test_BeamProfileFit.cc
+  USE_BOOST_UNIT
+  LIBRARIES PRIVATE KAlignFilter
 )

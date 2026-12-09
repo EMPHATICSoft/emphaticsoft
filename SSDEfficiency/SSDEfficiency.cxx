@@ -22,9 +22,10 @@ namespace emph {
   //----------------------------------------------------------------------
 
   bool SSDEfficiency::LoadSSDEffConsts(std::string fname) {
+    if (fIsDisabled) return true;
     std::ifstream ifile;
     ifile.open(fname.c_str());
-    if (!ifile.is_open())  {
+    if (!fIsDisabled && !ifile.is_open())  {
       std::cerr << "Cannot open SSD Efficiency file: " << fname << std::endl;
       std::cerr << "Aborting!" << std::endl;
       std::abort();
@@ -82,6 +83,7 @@ namespace emph {
   //----------------------------------------------------------------------
 
   double SSDEfficiency::GetSSDEfficiency(int station, int plane, int sensor) {
+    if (fIsDisabled) return 1;
     if (station > 7 || plane > 2 || sensor > 1) {
       std::cout << "GetSSDEfficiency: Out of range station/plane/sensor returning default efficiency of 1" << std::endl;
       return 1;
@@ -90,6 +92,7 @@ namespace emph {
   }
 
   void SSDEfficiency::SetSSDEfficiency(int station, int plane, int sensor, double eff) {
+    if (fIsDisabled) return;
     if (station > 7 || plane > 2 || sensor > 1) {
       std::cout << "SetSSDEfficiency: Out of range station/plane/sensor" << std::endl;
       return;

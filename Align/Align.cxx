@@ -128,6 +128,7 @@ namespace emph {
     std::ofstream ofile;
     ofile.open(fname.c_str());
     if (!ofile.is_open())      std::abort();
+    ofile << std::setprecision(17);
 
     std::vector<int> ids;
     ids.reserve(fSSDMatrix.size());

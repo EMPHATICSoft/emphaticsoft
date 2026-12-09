@@ -5,10 +5,14 @@
 ////////////////////////////////////////////////////////////////////////
 #include "RunHistory/RunHistory.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <cassert>
 #include <filesystem>
+#include <string>
+#include <utility>
+#include <vector>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -17,6 +21,31 @@
 #pragma GCC diagnostic pop
 
 namespace runhist{
+
+  namespace {
+    // True only if name is exactly "SSDAlign_1c_<digits>.txt"; the run
+    // number is returned in run.
+    bool ParseAlignFileRun(const std::string& name, int& run)
+    {
+      const std::string prefix = "SSDAlign_1c_";
+      const std::string suffix = ".txt";
+      if (name.size() <= prefix.size() + suffix.size()) return false;
+      if (name.compare(0, prefix.size(), prefix) != 0) return false;
+      if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+        return false;
+      const std::string digits = name.substr(
+        prefix.size(), name.size() - prefix.size() - suffix.size());
+      if (digits.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+      try {
+        run = std::stoi(digits);
+      }
+      catch (const std::out_of_range&) {
+        return false;
+      }
+      return true;
+    }
+  }
    
   //----------------------------------------------------------------------
   
@@ -176,34 +205,24 @@ namespace runhist{
       else {
 	// find alignment file with nearest run number
 	std::string alignPath = file_path+"Align/";
-	std::string tfilename;
-	std::vector<std::string> alignFile;
-	std::vector<int> runs;
-	std::string fnamePrefix="SSDAlign_1c_";
+	// (run number, file name) of every file named exactly
+	// SSDAlign_1c_<run>.txt; other files (backups, versions, ...) are ignored
+	std::vector<std::pair<int, std::string>> alignFiles;
 	for (const auto& entry : std::filesystem::directory_iterator(alignPath))
 	  {
-	    // Check if the entry is a regular file
-	    if (std::filesystem::is_regular_file(entry.status())) {
-	      tfilename = entry.path().filename().string();
-	      if (tfilename.find(fnamePrefix) != std::string::npos) {
-		try {
-		  runs.push_back(std::stoi(tfilename.substr(fnamePrefix.length(),4)));
-		  alignFile.push_back(tfilename);
-		} 
-		catch (const std::invalid_argument& e) {}
-		catch (const std::out_of_range& e) {}	     
-	      }
-	      
-	    }	    
+	    if (!std::filesystem::is_regular_file(entry.status())) continue;
+	    const std::string tfilename = entry.path().filename().string();
+	    int run = 0;
+	    if (ParseAlignFileRun(tfilename, run))
+	      alignFiles.emplace_back(run, tfilename);
 	  }
-	std::sort(alignFile.begin(),alignFile.end());
-	std::sort(runs.begin(),runs.end());
+	std::sort(alignFiles.begin(), alignFiles.end());
         // set to 2113 file for runs before 2113
         _ssdAlignFile=file_path+"Align/SSDAlign_1c_2113.txt";
-	for (size_t ir=0; ir<runs.size() && runs[ir]<=_runNumber; ++ir) {
-	  _ssdAlignFile=file_path+"Align/"+alignFile[ir];
+	for (size_t ir=0; ir<alignFiles.size() && alignFiles[ir].first<=_runNumber; ++ir) {
+	  _ssdAlignFile=file_path+"Align/"+alignFiles[ir].second;
 	}
-// 	std::cout << "Using " << _ssdAlignFile << " for SSD alignment." << std::endl; 
+ 	std::cout << "Using " << _ssdAlignFile << " for SSD alignment." << std::endl; 
         
         std::string effPath = file_path+"SSDEfficiency/";
         std::string efftfilename;

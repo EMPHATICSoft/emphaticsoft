@@ -1,0 +1,15 @@
+BEGIN_PROLOG
+standard_beamprofilealign:
+{
+  module_type: BeamProfileAlign
+  KalmanSettings: @local::standard_kalmanalign
+  ReferenceMomentum: 120.
+  ReferenceChargeSign: 1
+  MinEntries: 20
+  # Prototype: disabled until the null test demonstrates reliable corrections.
+  OutputAlignFile: ""
+  # Optional inputs for the interactive iteration driver.
+  OutputBaselineFile: ""
+  OutputProposalFile: ""
+}
+END_PROLOG

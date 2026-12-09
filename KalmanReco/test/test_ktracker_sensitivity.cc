@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 #include "KalmanReco/KLSMeasurement.h"
@@ -61,9 +62,11 @@ void ToyField(const double* pos, double* B)
 // alpha holds one entry per sensor parameter; when withField is set, the two
 // entries after them are the x and y translations of the field.
 Result Run(const std::vector<Plane>& planes, const std::vector<double>& alpha,
-           bool withDerivatives, bool withField = false)
+           bool withDerivatives, bool withField = false, int chargeSign = 0,
+           double momentum = 5.)
 {
   kalman::KTracker tracker;
+  tracker.SetChargeSign(chargeSign);
   const size_t nSensor = planes.front().weights.size();
   if (withField) {
     tracker.SetFieldFunction(ToyField, 50., 450.);
@@ -101,6 +104,7 @@ Result Run(const std::vector<Plane>& planes, const std::vector<double>& alpha,
 
   KStateVec par;
   par[0] = 0.1; par[1] = -0.2; par[2] = 0.001; par[3] = 0.002; par[4] = 0.2;
+  if (chargeSign) par[4] = -std::log(momentum);
   KStateCov cov;
   for (int i = 0; i < 5; ++i) cov[i][i] = 1.0;
   cov[2][2] = cov[3][3] = 1.e-2;
@@ -183,4 +187,107 @@ BOOST_AUTO_TEST_CASE(field_translation_jacobian_matches_finite_difference)
   }
   // The shift must actually matter, otherwise the check is vacuous.
   BOOST_CHECK_GT(largest, 1.e-3);
+}
+
+BOOST_AUTO_TEST_CASE(log_momentum_innovation_jacobian_matches_finite_difference)
+{
+  const auto planes = MakePlanes();
+  const std::vector<double> alpha0 = {0.02, -0.03, 0.01, 0.4, -0.3};
+  for (int sign : {-1, 1}) {
+      for (double momentum : {5., 20., 120.}) {
+        BOOST_TEST_CONTEXT("charge sign " << sign << ", momentum " << momentum << " GeV/c") {
+          const Result base = Run(planes, alpha0, true, true, sign, momentum);
+          BOOST_REQUIRE_EQUAL(base.jacobians.size(), planes.size());
+          const double h = 1.e-3;
+          double largestDifference = 0.;
+          for (size_t p = 0; p < 3; ++p) {
+            auto up = alpha0, down = alpha0;
+            up[p] += h;
+            down[p] -= h;
+            const Result rUp = Run(planes, up, false, true, sign, momentum);
+            const Result rDown = Run(planes, down, false, true, sign, momentum);
+            for (size_t i = 0; i < planes.size(); ++i) {
+              const double numeric = (rUp.innovations[i] - rDown.innovations[i]) / (2. * h);
+              largestDifference = std::max(largestDifference,
+                                           std::abs(base.jacobians[i][p] - numeric));
+              BOOST_TEST_CONTEXT("parameter " << p << ", measurement " << i) {
+                BOOST_CHECK_SMALL(base.jacobians[i][p] - numeric,
+                                  2.e-3 * (1. + std::abs(numeric)));
+              }
+            }
+          }
+          std::cout << "sign " << sign << ", momentum " << momentum
+                    << " GeV/c: maximum absolute sensitivity difference "
+                    << largestDifference << '\n';
+        }
+      }
+  }
+}
+
+namespace {
+
+KStateVec Transport(double startZ, double endZ, const KStateVec& input,
+                    bool field, int sign = 0)
+{
+  kalman::KTracker tracker;
+  tracker.SetChargeSign(sign);
+  tracker.SetFieldFunction([field](const double* pos, double* b) {
+    b[0] = b[2] = 0.;
+    b[1] = field && pos[2] > 2. && pos[2] < 8.
+      ? 20. * std::sin(std::acos(-1.) * (pos[2] - 2.) / 6.) : 0.;
+  }, 2., 8.);
+  tracker.SetRK4Parameters(10000, 0.01);
+  double a[3] = {0., -50., endZ};
+  double b[3] = {0., 50., endZ};
+  rb::LineSegment line(a, b);
+  line.SetSigma(1.e12);
+  kalman::KLSMeasurement measurement(line);
+  tracker.AddMeasurement(measurement);
+  KStateCov cov;
+  for (int i = 0; i < 5; ++i) cov[i][i] = 1.;
+  kalman::KState initial(input, cov, startZ);
+  tracker.SetInitialState(initial);
+  BOOST_REQUIRE(tracker.RunForwardFilter());
+  return tracker.GetFinalState().GetPar();
+}
+
+}
+
+BOOST_AUTO_TEST_CASE(field_transport_crosses_boundaries_and_reverses)
+{
+  KStateVec initial;
+  initial[4] = 0.1;
+  const KStateVec straight = Transport(0., 10., initial, false);
+  const KStateVec bent = Transport(0., 10., initial, true);
+  BOOST_CHECK_SMALL(straight[0], 1.e-10);
+  BOOST_CHECK_LT(bent[0], -1.e-4);
+  const KStateVec restored = Transport(10., 0., bent, true);
+  for (int i = 0; i < 5; ++i)
+    BOOST_CHECK_SMALL(restored[i] - initial[i], 1.e-6);
+}
+
+BOOST_AUTO_TEST_CASE(field_transport_ends_at_requested_z)
+{
+  KStateVec initial;
+  initial[2] = 0.25;
+  initial[4] = 0.1;
+  const KStateVec result = Transport(3., 3.005, initial, false);
+  BOOST_CHECK_SMALL(result[0] - 0.25 * 0.005, 1.e-10);
+}
+
+BOOST_AUTO_TEST_CASE(log_momentum_enforces_charge_sign)
+{
+  kalman::KTracker tracker;
+  KStateVec state;
+  state[4] = std::log(0.1);
+  for (int sign : {-1, 1}) {
+    tracker.SetChargeSign(sign);
+    BOOST_CHECK_CLOSE(tracker.QOverP(state), sign * 0.1, 1.e-9);
+    const KStateVec result = Transport(0., 10., state, true, sign);
+    BOOST_CHECK(tracker.QOverP(result) * sign > 0.);
+    BOOST_CHECK(sign * result[0] < -1.e-4);
+  }
+  tracker.SetChargeSign(0);
+  BOOST_CHECK_EQUAL(tracker.QOverP(state), state[4]);
+  BOOST_CHECK_THROW(tracker.SetChargeSign(2), std::invalid_argument);
 }

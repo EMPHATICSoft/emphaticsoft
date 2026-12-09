@@ -1,6 +1,7 @@
 #include "KalmanReco/KTracker.h"
 #include "CLHEP/Units/SystemOfUnits.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
@@ -56,6 +57,35 @@ namespace kalman {
     fMeasurementPredictionDerivatives = derivatives;
   }
 
+  void KTracker::SetChargeSign(int sign)
+  {
+    if (sign < -1 || sign > 1)
+      throw std::invalid_argument("KTracker charge sign must be -1, 0, or 1");
+    fChargeSign = sign;
+  }
+
+  double KTracker::QOverP(const KStateVec& state) const
+  {
+    if (!fChargeSign) return state[4];
+    const double magnitude = std::exp(state[4]);
+    if (!(magnitude > 0.) || !std::isfinite(magnitude))
+      throw std::runtime_error("KTracker: log(|q/p|) is outside the numerical range");
+    return fChargeSign * magnitude;
+  }
+
+  KStateVec KTracker::PropagateState(const KStateVec& state, double zStart,
+                                     double zEnd)
+  {
+    if (!HasField() && !fFieldFree)
+      throw std::logic_error("KTracker: magnetic field map not set");
+    KStateVec input = state, output;
+    if (InField(zStart, zEnd))
+      PropagateRK4(input, zStart, zEnd, output);
+    else
+      Propagate(input, zStart, zEnd, output);
+    return output;
+  }
+
   // ------------------------------------------------------------
 /*  void KTracker::SetProcessNoise(double pos, double angle, double qp)
   {
@@ -66,8 +96,11 @@ namespace kalman {
   // ------------------------------------------------------------
     void KTracker::SetRK4Parameters(int max_steps, double max_step_size)
   {
-    fMaxRK4Steps = max_steps;
-    fMaxStepSize = max_step_size;
+      if (max_steps <= 0 || !(max_step_size > 0.) ||
+          !std::isfinite(max_step_size))
+        throw std::invalid_argument("RK4 step limit and step size must be positive");
+      fMaxRK4Steps = max_steps;
+      fMaxStepSize = max_step_size;
   }    
   // ------------------------------------------------------------
   
@@ -79,7 +112,7 @@ namespace kalman {
     double y = state[1];
     double tx = state[2];
     double ty = state[3];
-    double qp = state[4];
+    double qp = QOverP(state);
 
     derivatives[0] = tx;
     derivatives[1] = ty;
@@ -118,49 +151,39 @@ namespace kalman {
     // RK4 propagation
     KStateVec k1, k2, k3, k4;
     KStateVec temp_state;
-    double dz = z_end - z_start;
-    double sgn = (dz > 0) ? 1.0 : -1.0;
-    double zpos = z_start+1.e-6*sgn; // add small offset to avoid numerical issues if starting exactly at measurement plane
-
     state_out = state_in;
-
+    const double dz = z_end - z_start;
+    if (dz == 0.) return 0.;
+    const double sgn = dz > 0. ? 1. : -1.;
+    double zpos = z_start;
     if (fVerbosity)
       std::cout << "Propagating with RK4: dz = " << dz << ", step size = " << fMaxStepSize << std::endl;
     double ds = 0.;
-
-    bool isLast = false;
-    while (zpos >= z_start && zpos <= z_end) {      
-      EquationsOfMotion(state_out, zpos, k1, sgn);
-      temp_state = state_out + 0.5 * fMaxStepSize * k1;
+    int steps = 0;
+    while (sgn * (z_end - zpos) > 0.) {
+      if (++steps > fMaxRK4Steps)
+        throw std::runtime_error("KTracker: RK4 maximum step count exceeded");
+      const double step = sgn * std::min(fMaxStepSize, std::abs(z_end - zpos));
+      EquationsOfMotion(state_out, zpos, k1);
+      temp_state = state_out + 0.5 * step * k1;
       if (fVerbosity > 2)
         std::cout << "\t k1 = " << k1 << ", temp_state = " << temp_state << std::endl;
-      EquationsOfMotion(temp_state, zpos + 0.5 * fMaxStepSize*sgn, k2, sgn);
-      temp_state = state_out + 0.5 * fMaxStepSize * k2;
+      EquationsOfMotion(temp_state, zpos + 0.5 * step, k2);
+      temp_state = state_out + 0.5 * step * k2;
       if (fVerbosity > 2)
-        std::cout << "\t k2 = " << k2 << ", temp_state = " << temp_state << std::endl;  
-      EquationsOfMotion(temp_state, zpos + 0.5 * fMaxStepSize*sgn, k3, sgn);
-      temp_state = state_out + fMaxStepSize * k3;
+        std::cout << "\t k2 = " << k2 << ", temp_state = " << temp_state << std::endl;
+      EquationsOfMotion(temp_state, zpos + 0.5 * step, k3);
+      temp_state = state_out + step * k3;
       if (fVerbosity > 2)
         std::cout << "\t k3 = " << k3 << ", temp_state = " << temp_state << std::endl;
-      EquationsOfMotion(temp_state, zpos + fMaxStepSize*sgn, k4, sgn);
+      EquationsOfMotion(temp_state, zpos + step, k4);
       if (fVerbosity > 2)
         std::cout << "\t k4 = " << k4 << std::endl;
 
-      state_out += (fMaxStepSize / 6.0) * (k1 + 2*k2 + 2*k3 + k4);
-      ds += fMaxStepSize * sqrt(1 + state_out[2]*state_out[2] + state_out[3]*state_out[3]);
-
-      if (isLast) break; // if we just took the last step, exit loop
-
-      zpos += fMaxStepSize*sgn;
-      if (zpos > z_end) {
-        zpos = z_end;
-        isLast = true;
-      }
-      if (zpos < z_start) {
-        zpos = z_start;
-        isLast = true;
-      }
-//      std::cout << "zpos = " << zpos << ", state_out = " << state_out << std::endl;
+      state_out += (step / 6.0) * (k1 + 2*k2 + 2*k3 + k4);
+      ds += step * sqrt(1 + state_out[2]*state_out[2] + state_out[3]*state_out[3]);
+      if (std::abs(z_end - zpos) <= fMaxStepSize) zpos = z_end;
+      else zpos += step;
     }
     if (fVerbosity)
       std::cout << "Finished RK4 propagation to z = " << z_end << ", final state: " << state_out << std::endl;
@@ -235,7 +258,7 @@ namespace kalman {
 
   KStateCov KTracker::GetNoise(KStateVec& tstate, double ds, double X0)
   {
-    double SigTheta = 0.0136*fabs(tstate(4)) * sqrt(X0) * (1.+0.038*log(X0)); // Highland formula, gives RMS scattering angle in radians
+    double SigTheta = 0.0136*std::abs(QOverP(tstate)) * sqrt(X0) * (1.+0.038*log(X0)); // Highland formula, gives RMS scattering angle in radians
     if (fVerbosity > 2)
       std::cout << "ds = " << ds << ", X0 = " << X0 << ", SigTheta x 1e6 = " << SigTheta*1.e6 << std::endl;
     
@@ -289,8 +312,10 @@ namespace kalman {
   bool KTracker::InField(double z_start, double z_end)
   {
     if (fFieldFree) return false;
-    if (fFieldFunction) return (z_start > fFieldZMin) && (z_end < fFieldZMax);
-    return (z_start > fBfield->FieldMinZ()) && (z_end < fBfield->FieldMaxZ());
+    const double minZ = fFieldFunction ? fFieldZMin : fBfield->FieldMinZ();
+    const double maxZ = fFieldFunction ? fFieldZMax : fBfield->FieldMaxZ();
+    return std::max(z_start, z_end) > minZ &&
+           std::min(z_start, z_end) < maxZ;
   }
 
   // ------------------------------------------------------------

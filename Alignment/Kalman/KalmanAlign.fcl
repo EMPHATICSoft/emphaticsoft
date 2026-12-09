@@ -27,16 +27,15 @@ standard_kalmanalign:
   FixedParameters:    [ "0:0:0:*",
                         "0:1:0:Tz",
                         "0:1:0:Tn",
-                        "4:0:0:Tz",
                         "4:0:0:Tn",
                         "4:1:0:Tn",
-                        "*:*:*:Tpar",
+#                        "*:*:*:Tpar",
                         "*:*:*:Tz",
-                        "*:*:*:Rz",
+#                        "*:*:*:Rz",
                         "magnet:*" ]
 
   # Prior standard deviations of the free parameters (mm, rad for Rz).
-  PriorSigmaTn:       1.0
+  PriorSigmaTn:       5.0
   PriorSigmaTpar:     5.0
   PriorSigmaTz:       5.0
   PriorSigmaRz:       0.01
@@ -54,12 +53,19 @@ standard_kalmanalign:
   SeedSigmaPosition:  100.   # mm
   SeedSigmaSlope:     1.
   SeedSigmaQop:       1.
+  # 0 leaves q/p unconstrained; +1 or -1 fixes its sign while fitting the
+  # magnitude using log(|q/p|). InitialMomentum is the log-prior center.
+  ChargeSign:         0
+  InitialMomentum:    120.  # GeV/c, used when BeamMomentum is not set
+  SeedSigmaLogQop:    1.    # standard deviation of log(|q/p|)
   RefineIterations:   2
 
   # Optional external momentum prior for the final pass (GeV/c). When
   # BeamMomentum > 0, q/p starts at +-1/BeamMomentum with sigma
   # BeamMomentumSigma/BeamMomentum^2 (the charge sign comes from the refined
-  # fit). It must come from outside the track hits (e.g. the beam setting)
+  # fit unless ChargeSign is set). With ChargeSign set, the prior is a
+  # Gaussian in log(|q/p|), with sigma BeamMomentumSigma/BeamMomentum.
+  # It must come from outside the track hits (e.g. the beam setting)
   # and is meaningful only for tracks that do not change momentum (use with
   # IncludeUpstream). This breaks the degeneracy between the field shift and
   # downstream sensor translations. Set BeamMomentum to -1 to leave q/p diffuse.
@@ -68,8 +74,10 @@ standard_kalmanalign:
 
   # Track selection
   MinMeasurements:    8
-  MaxChi2PerNdof:     1000.
-  MaxInnovationPull:  1000.
+  MaxChi2PerNdof:     100.
+  MaxInnovationPull:  100.
+  # When nonempty, record pre-cut track statistics without performing alignment.
+  OutputCutDiagnostics: ""
 
   RK4MaxZStep:        0.5
   RK4MaxNStep:        10000

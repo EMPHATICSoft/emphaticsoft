@@ -25,6 +25,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -87,10 +88,23 @@ namespace emph {
     double fFieldOffsetX;     // current field map translation (mm), from earlier iterations
     double fFieldOffsetY;
     std::string fSummaryFile;
+    std::string fDiagnosticFile;
+    std::ofstream fDiagnostic;
+    TTree* fDiagnosticTree = nullptr;
+    double fDiagnosticChi2 = 0., fDiagnosticPull = 0.;
+    std::vector<std::string> fDiagnosticSensors;
+    std::map<std::string, unsigned long> fSelectionCounts;
+    struct SensorSelection {
+      unsigned long eligible = 0, accepted = 0, chi2Rejected = 0, pullRejected = 0;
+    };
+    std::map<alignment::SensorKey, SensorSelection> fSensorSelection;
     double fPriorSigma[alignment::kNDOF];
     double fSeedSigmaPosition;
     double fSeedSigmaSlope;
     double fSeedSigmaQop;
+    int fChargeSign;
+    double fInitialMomentum;
+    double fSeedSigmaLogQop;
     double fBeamMomentum;      // GeV/c; <= 0 means no momentum prior
     double fBeamMomentumSigma; // GeV/c
     int fRefineIterations;
@@ -150,9 +164,13 @@ namespace emph {
     , fFieldOffsetX(pset.get<double>("FieldOffsetX", 0.))
     , fFieldOffsetY(pset.get<double>("FieldOffsetY", 0.))
     , fSummaryFile(pset.get<std::string>("OutputSummaryFile", "kalmanalign_summary.txt"))
+    , fDiagnosticFile(pset.get<std::string>("OutputCutDiagnostics", ""))
     , fSeedSigmaPosition(pset.get<double>("SeedSigmaPosition", 100.))
     , fSeedSigmaSlope(pset.get<double>("SeedSigmaSlope", 1.))
     , fSeedSigmaQop(pset.get<double>("SeedSigmaQop", 1.))
+    , fChargeSign(pset.get<int>("ChargeSign", 0))
+    , fInitialMomentum(pset.get<double>("InitialMomentum", 120.))
+    , fSeedSigmaLogQop(pset.get<double>("SeedSigmaLogQop", 1.))
     , fBeamMomentum(pset.get<double>("BeamMomentum", -1.))
     , fBeamMomentumSigma(pset.get<double>("BeamMomentumSigma", 0.))
     , fRefineIterations(pset.get<int>("RefineIterations", 2))
@@ -179,11 +197,23 @@ namespace emph {
     fPriorSigma[static_cast<int>(alignment::DOF::FieldY)] =
       pset.get<double>("PriorSigmaFieldY", 5.0);
 
-    if (fBeamMomentum > 0. && !(fBeamMomentumSigma > 0.))
+    if (!std::isfinite(fBeamMomentum) ||
+        (fBeamMomentum > 0. &&
+         (!(fBeamMomentumSigma > 0.) || !std::isfinite(fBeamMomentumSigma))))
       throw std::invalid_argument(
-        "KalmanAlign: BeamMomentumSigma must be positive when BeamMomentum is set");
+        "KalmanAlign: BeamMomentum must be finite and BeamMomentumSigma must "
+        "be positive and finite when BeamMomentum is set");
+    if (fChargeSign < -1 || fChargeSign > 1)
+      throw std::invalid_argument("KalmanAlign: ChargeSign must be -1, 0, or 1");
+    if (fChargeSign && (!(fInitialMomentum > 0.) ||
+                        !std::isfinite(fInitialMomentum) ||
+                        !(fSeedSigmaLogQop > 0.) ||
+                        !std::isfinite(fSeedSigmaLogQop)))
+      throw std::invalid_argument(
+        "KalmanAlign: InitialMomentum and SeedSigmaLogQop must be positive and finite");
 
     fTracker.SetVerbosity(fVerbosity);
+    fTracker.SetChargeSign(fChargeSign);
     fTracker.SetRK4Parameters(pset.get<int>("RK4MaxNStep", 10000),
                               pset.get<double>("RK4MaxZStep", 0.5));
 
@@ -203,6 +233,16 @@ namespace emph {
     fOutNTracks = 0;
     fOutNInnovations = 0;
     fOutChi2PerInnovation = 0.;
+    if (!fDiagnosticFile.empty()) {
+      fDiagnostic.open(fDiagnosticFile);
+      if (!fDiagnostic)
+        throw std::runtime_error("KalmanAlign: cannot open " + fDiagnosticFile);
+      fDiagnostic << std::setprecision(17);
+      fDiagnosticTree = tfs->make<TTree>("CutDiagnostics", "Pre-cut track statistics");
+      fDiagnosticTree->Branch("chi2PerNdof", &fDiagnosticChi2);
+      fDiagnosticTree->Branch("maxAbsPull", &fDiagnosticPull);
+      fDiagnosticTree->Branch("sensors", &fDiagnosticSensors);
+    }
   }
 
   //......................................................................
@@ -330,7 +370,7 @@ namespace emph {
     cov[1][1] = 16.;
     cov[2][2] = 0.2;
     cov[3][3] = 0.2;
-    cov[4][4] = 0.01;
+    cov[4][4] = fChargeSign ? fSeedSigmaLogQop * fSeedSigmaLogQop : 0.01;
     kalman::KState initial = seed;
     initial.SetCov(cov);
 
@@ -355,18 +395,37 @@ namespace emph {
     const kalman::KState& seed,
     const std::vector<kalman::KLSMeasurement>& measurements)
   {
-    if (!RefineTrack(seed)) return false;
+    if (!RefineTrack(seed)) {
+      ++fSelectionCounts["fit_failed"];
+      return false;
+    }
 
     std::vector<kalman::KResidual> residuals;
     const auto chi2ndof = fTracker.CalculateChi2FromSmoothedStates(residuals);
 //    std::cout << "chi2/ndof = " << chi2ndof.first << " / " << chi2ndof.second
 //              << "= " << chi2ndof.first / chi2ndof.second << std::endl;
-    if (chi2ndof.second <= 0 ||
-        chi2ndof.first / chi2ndof.second > fMaxChi2PerNdof)
+    if (chi2ndof.second <= 0 || !std::isfinite(chi2ndof.first) || chi2ndof.first < 0.) {
+      ++fSelectionCounts["invalid_chi2"];
       return false;
+    }
+    const double trackChi2 = chi2ndof.first / chi2ndof.second;
+    std::set<alignment::SensorKey> sensors;
+    for (const auto& m : measurements)
+      sensors.insert({m.SSDStation(), m.SSDPlane(), m.SSDSensor()});
+    if (!fDiagnosticTree && trackChi2 > fMaxChi2PerNdof) {
+      ++fSelectionCounts["chi2_rejected"];
+      for (const auto& sensor : sensors) {
+        ++fSensorSelection[sensor].eligible;
+        ++fSensorSelection[sensor].chi2Rejected;
+      }
+      return false;
+    }
 
     const auto smoothed = fTracker.GetSmoothedStates();
-    if (smoothed.size() != measurements.size() + 1) return false;
+    if (smoothed.size() != measurements.size() + 1) {
+      ++fSelectionCounts["fit_failed"];
+      return false;
+    }
 
     // Sensitivities of the predictions at the linearization point.
     std::vector<std::vector<double>> rows;
@@ -397,14 +456,21 @@ namespace emph {
     cov[1][1] = cov[0][0];
     cov[2][2] = fSeedSigmaSlope * fSeedSigmaSlope;
     cov[3][3] = cov[2][2];
-    cov[4][4] = fSeedSigmaQop * fSeedSigmaQop;
+    cov[4][4] = fChargeSign ? fSeedSigmaLogQop * fSeedSigmaLogQop
+                           : fSeedSigmaQop * fSeedSigmaQop;
+    if (fChargeSign && !(fBeamMomentum > 0.)) {
+      par[4] = -std::log(fInitialMomentum);
+      initial.SetPar(par);
+    }
     // An external momentum prior (not derived from these hits) replaces the
     // diffuse q/p. Only the charge sign is taken from the refined fit.
     if (fBeamMomentum > 0.) {
       const double sign = (par[4] < 0.) ? -1. : 1.;
-      par[4] = sign / fBeamMomentum;
+      par[4] = fChargeSign ? -std::log(fBeamMomentum) : sign / fBeamMomentum;
       initial.SetPar(par);
-      cov[4][4] = std::pow(fBeamMomentumSigma / (fBeamMomentum * fBeamMomentum), 2);
+      cov[4][4] = fChargeSign
+        ? std::pow(fBeamMomentumSigma / fBeamMomentum, 2)
+        : std::pow(fBeamMomentumSigma / (fBeamMomentum * fBeamMomentum), 2);
     }
     initial.SetCov(cov);
 
@@ -412,25 +478,61 @@ namespace emph {
     fTracker.ClearSmoothStates();
     fTracker.SetInitialState(initial);
     fTracker.SetMeasurementPredictionDerivatives(rows);
-    if (!fTracker.RunForwardFilter()) return false;
+    if (!fTracker.RunForwardFilter()) {
+      ++fSelectionCounts["fit_failed"];
+      return false;
+    }
 
     const auto& nu = fTracker.GetForwardInnovations();
     const auto& var = fTracker.GetForwardInnovationVariances();
     const auto& jac = fTracker.GetForwardInnovationJacobians();
-    if (nu.size() != measurements.size() || jac.size() != nu.size())
+    if (nu.size() != measurements.size() || var.size() != nu.size() ||
+        jac.size() != nu.size()) {
+      ++fSelectionCounts["invalid_innovation"];
       return false;
-
-    // Reject the whole track on an outlier or invalid innovation.
-    double chi2 = 0.;
-    for (size_t i = 0; i < nu.size(); ++i) {
-      if (!std::isfinite(nu[i]) || !(var[i] > 0.) || !std::isfinite(var[i]))
-        return false;
-//      std::cout << nu[i] << " " << var[i] << " " << nu[i] / std::sqrt(var[i]) << std::endl;
-      if (std::abs(nu[i]) > fMaxInnovationPull * std::sqrt(var[i]))
-        return false;
-      chi2 += nu[i] * nu[i] / var[i];
     }
 
+    // Reject the whole track on an outlier or invalid innovation.
+    double chi2 = 0., maxPull = 0.;
+    for (size_t i = 0; i < nu.size(); ++i) {
+      if (!std::isfinite(nu[i]) || !(var[i] > 0.) || !std::isfinite(var[i])) {
+        ++fSelectionCounts["invalid_innovation"];
+        return false;
+      }
+      const double pull = nu[i] / std::sqrt(var[i]);
+      if (!std::isfinite(pull) || !std::isfinite(pull * pull)) {
+        ++fSelectionCounts["invalid_innovation"];
+        return false;
+      }
+      maxPull = std::max(maxPull, std::abs(pull));
+      chi2 += pull * pull;
+    }
+    if (!std::isfinite(chi2)) {
+      ++fSelectionCounts["invalid_innovation"];
+      return false;
+    }
+    if (fDiagnosticTree) {
+      ++fSelectionCounts["valid"];
+      fDiagnosticChi2 = trackChi2;
+      fDiagnosticPull = maxPull;
+      fDiagnosticSensors.clear();
+      fDiagnostic << "track " << trackChi2 << " " << maxPull;
+      for (const auto& sensor : sensors) {
+        const auto id = std::to_string(sensor.station) + ":" +
+                        std::to_string(sensor.plane) + ":" + std::to_string(sensor.sensor);
+        fDiagnosticSensors.push_back(id);
+        fDiagnostic << " " << id;
+      }
+      fDiagnostic << "\n";
+      fDiagnosticTree->Fill();
+      return true;
+    }
+    for (const auto& sensor : sensors) ++fSensorSelection[sensor].eligible;
+    if (maxPull > fMaxInnovationPull) {
+      ++fSelectionCounts["pull_rejected"];
+      for (const auto& sensor : sensors) ++fSensorSelection[sensor].pullRejected;
+      return false;
+    }
     // E[-nu] = J * alpha, with alpha the correction to the current geometry.
     for (size_t i = 0; i < nu.size(); ++i)
       fFilter->UpdateIndependentMeasurement(jac[i], -nu[i], var[i]);
@@ -447,6 +549,8 @@ namespace emph {
       st.sumNu += nu[i];
     }
 
+    ++fSelectionCounts["accepted"];
+    for (const auto& sensor : sensors) ++fSensorSelection[sensor].accepted;
     ++fNTracks;
     fNInnovations += static_cast<int>(nu.size());
     fSumChi2 += chi2;
@@ -466,19 +570,27 @@ namespace emph {
     art::Handle<std::vector<rb::TrackSegment>> trkSegH;
     evt.getByLabel(fLineSegmentLabel, lsH);
     evt.getByLabel(fTrackSegmentLabel, trkSegH);
-    if (!lsH.isValid() || !trkSegH.isValid()) return;
+    if (!lsH.isValid() || !trkSegH.isValid()) {
+      ++fSelectionCounts["missing_input"];
+      return;
+    }
 
     // Same track-selection logic as SingleTrackKalmanReco.
     int nTrkSeg[3] = {0, 0, 0};
     for (const auto& trkseg : *trkSegH)
       if (trkseg.region >= 0 && trkseg.region < 3) nTrkSeg[trkseg.region]++;
-    if (nTrkSeg[0] != 1) return;
-    if (nTrkSeg[1] == 0 || nTrkSeg[1] > 5) return;
-    if (nTrkSeg[2] == 0 || nTrkSeg[2] > 5) return;
+    if (nTrkSeg[0] != 1 || nTrkSeg[1] == 0 || nTrkSeg[1] > 5 ||
+        nTrkSeg[2] == 0 || nTrkSeg[2] > 5) {
+      ++fSelectionCounts["topology_rejected"];
+      return;
+    }
 
     std::vector<kalman::KLSMeasurement> measurements;
     std::vector<double> radLengths;
-    if (!BuildMeasurements(*lsH, measurements, radLengths)) return;
+    if (!BuildMeasurements(*lsH, measurements, radLengths)) {
+      ++fSelectionCounts["insufficient_measurements"];
+      return;
+    }
 
     // Linearization point: the beam segment (Region 1) when upstream planes
     // are fitted, otherwise the Region 2 segment, extrapolated to just
@@ -500,14 +612,20 @@ namespace emph {
       par[1] = point.Y() + ty * (seedZ - point.Z());
       par[2] = tx;
       par[3] = ty;
-      par[4] = 0.2;
+      par[4] = fChargeSign
+        ? -std::log(fBeamMomentum > 0. ? fBeamMomentum : fInitialMomentum)
+        : 0.2;
       seed.SetPar(par);
       seed.SetZ(seedZ);
       haveSeed = true;
       break;
     }
-    if (!haveSeed) return;
+    if (!haveSeed) {
+      ++fSelectionCounts["missing_seed"];
+      return;
+    }
 
+    ++fSelectionCounts["fit_attempted"];
     fTracker.Clear();
     for (size_t i = 0; i < measurements.size(); ++i) {
       fTracker.AddMeasurement(measurements[i]);
@@ -517,6 +635,7 @@ namespace emph {
       ProcessTrack(seed, measurements);
     }
     catch (const std::exception& e) {
+      ++fSelectionCounts["fit_exception"];
       std::cerr << "KalmanAlign: track skipped: " << e.what() << std::endl;
     }
   }
@@ -580,6 +699,20 @@ namespace emph {
     std::cout << "KalmanAlign: " << fNEvents << " events, " << fNTracks
               << " tracks used, " << fNInnovations << " innovations"
               << std::endl;
+    if (fDiagnosticTree) {
+      fDiagnostic << "# events " << fNEvents << "\n";
+      fDiagnostic << "# field_offset_x " << fFieldOffsetX << "\n";
+      fDiagnostic << "# field_offset_y " << fFieldOffsetY << "\n";
+      for (const auto* name : {"missing_input", "topology_rejected",
+                               "insufficient_measurements", "missing_seed",
+                               "fit_attempted", "fit_failed", "fit_exception",
+                               "invalid_chi2", "invalid_innovation", "valid"})
+        fDiagnostic << "# " << name << " " << fSelectionCounts[name] << "\n";
+      fDiagnostic.close();
+      if (!fDiagnostic)
+        throw std::runtime_error("KalmanAlign: cannot write " + fDiagnosticFile);
+      return;
+    }
     if (!fFilter) return;
 
     const int n = fParameters.NFree();
@@ -637,6 +770,22 @@ namespace emph {
       summary << "# tracks " << fOutNTracks << "\n";
       summary << "# innovations " << fOutNInnovations << "\n";
       summary << "# chi2_per_innovation " << fOutChi2PerInnovation << "\n";
+      summary << std::setprecision(17);
+      summary << "# field_offset_x " << fFieldOffsetX << "\n";
+      summary << "# field_offset_y " << fFieldOffsetY << "\n";
+      summary << std::setprecision(10);
+      summary << "## selection events " << fNEvents << "\n";
+      for (const auto* name : {"missing_input", "topology_rejected",
+                               "insufficient_measurements", "missing_seed",
+                               "fit_attempted", "fit_failed", "fit_exception",
+                               "invalid_chi2", "invalid_innovation", "chi2_rejected",
+                               "pull_rejected", "accepted"})
+        summary << "## selection " << name << " " << fSelectionCounts[name] << "\n";
+      for (const auto& sensor : fSensorSelection)
+        summary << "## sensor_selection " << sensor.first.station << ":"
+                << sensor.first.plane << ":" << sensor.first.sensor << " "
+                << sensor.second.eligible << " " << sensor.second.accepted << " "
+                << sensor.second.chi2Rejected << " " << sensor.second.pullRejected << "\n";
       std::vector<int> summaryOrder(static_cast<size_t>(n));
       for (int i = 0; i < n; ++i) summaryOrder[i] = i;
       std::sort(summaryOrder.begin(), summaryOrder.end(),
