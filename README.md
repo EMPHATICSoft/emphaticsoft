@@ -138,6 +138,19 @@ new build is used in the same shell. Unit tests:
 spack build-env emphaticsoft -- ctest --test-dir $(spack location --build-dir emphaticsoft)
 ```
 
+### Adding a package, or building your own
+
+A new package in emphaticsoft is a new top-level directory plus an
+`add_subdirectory` line in `CMakeLists.txt`. Analysis code that does not belong
+in emphaticsoft can be a small CMake project built against the release, with no
+development area. Both are described, with a tested example, on
+[Spack Developer Build](https://github.com/EMPHATICSoft/emphaticsoft/wiki/Spack-Developer-Build#adding-a-package-to-emphaticsoft).
+
+### Grid jobs
+
+Not supported with the Spack build yet; use the UPS build for grid jobs. See
+[Spack Grid Jobs](https://github.com/EMPHATICSoft/emphaticsoft/wiki/Spack-Grid-Jobs).
+
 <a name="container"></a>
 ## Without an AlmaLinux 9 GPVM: the container
 
