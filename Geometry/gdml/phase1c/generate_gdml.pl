@@ -147,7 +147,7 @@ if ( defined $nstation )
     $nSSD_station = $nstation;
   }
 @SSD_station = (0, 0, 1, 1, 0, 2, 2, 3); # type of stations
-@SSD_station_shift = (0, 281, 501, 615, 846, 1146.38, 1471.82, 1744.82); 
+@SSD_station_shift = (0, 287.04, 511.77, 628.22, 864.18, 1171.02, 1503.45, 1782.32); 
 @SSD_mount_shift = (0, 0, 0, 10, 0, 10, 0, 0, 10, 0, 10, 0); 
 @SSD_shift = ([0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [-18.23, 0], [18.23, 0], [0, -18.23], [0, 18.23], [12.92, -12.92], [-12.92, 12.92], [-18.23, 0], [18.23, 0], [0, -18.23], [0, 18.23], [12.92, -12.92], [-12.92, 12.92], [-18.23, 0], [18.23, 0], [0, -18.23], [0, 19.23]); # shift (x, y)
 #@SSD_shift = ([0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [-19.23, 0], [19.23, 0], [0, -19.23], [0, 19.23], [13.62, -13.62], [-13.62, 13.62], [-19.23, 0], [19.23, 0], [0, -19.23], [0, 19.23], [13.62, -13.62], [-13.62, 13.62], [-19.23, 0], [19.23, 0], [0, -19.23], [0, 19.23]); # shift (x, y)
@@ -223,7 +223,7 @@ print DEF <<EOF;
 	<quantity name="T0_length" value="280.0" unit="mm"/>
 	<quantity name="T0_width" value="210.0" unit="mm"/>
 	<quantity name="T0_height" value="300.0" unit="mm"/>
-	<quantity name="T0_shift" value="-267.5" unit="mm"/>
+	<quantity name="T0_shift" value="-273.25" unit="mm"/>
 	<quantity name="T0_acrylic_shift" value="40.0" unit="mm"/>
 	<position name="T0_pos" z="T0_shift+T0_acrylic_shift" unit="mm"/>
 
@@ -257,7 +257,7 @@ sub gen_ARICH_Define($)
 print DEF <<EOF;
 	<!-- BELOW IS FOR ARICH -->
 
-	<quantity name="arich_shift" value="1862.82" unit="mm"/>
+	<quantity name="arich_shift" value="1902.86" unit="mm"/>
 	<quantity name="arich_thick" value="280.0" unit="mm"/>
 	<quantity name="arich_width" value="365.0" unit="mm"/>
 	<quantity name="arich_height" value="365.0" unit="mm"/>
@@ -495,7 +495,7 @@ EOF
 print DEF <<EOF;
 	 <!-- BELOW IS FOR MAGNET -->
 
-    <quantity name="magnetShift" value="987.645" unit="mm"/>
+    <quantity name="magnetShift" value="1008.87" unit="mm"/>
     <quantity name="magnetSideWidth" value="50" unit="mm"/>
     <quantity name="magnetSideZLength" value="168.35" unit="mm"/>
     <quantity name="magnetSideOHeight" value="240" unit="mm"/>
@@ -537,9 +537,9 @@ print DEF <<EOF;
 	 <quantity name="RPC_width" value="1066" unit="mm" />
 	 <quantity name="RPC_height" value="252" unit="mm" />
 	 <quantity name="RPC_volume_thick" value="200" unit="mm" />
-	 <quantity name="RPC0_shift" value="3953.38" unit="mm" />
-	 <quantity name="RPC1_shift" value="4050.39" unit="mm" />
-	 <quantity name="RPC_shift" value="4028.89" unit="mm" />
+	 <quantity name="RPC0_shift" value="4038.34" unit="mm" />
+	 <quantity name="RPC1_shift" value="4137.43" unit="mm" />
+	 <quantity name="RPC_shift" value="4115.48" unit="mm" />
 
 	 <quantity name="RPC_Al_thick" value="1" unit="mm" />
 	 <quantity name="RPC_comb_thick" value="17" unit="mm" />
