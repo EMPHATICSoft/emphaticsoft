@@ -71,7 +71,7 @@ physics:
                maketracksegments, makesingletracks, makeprimaryvertex, 
                singletrackKalman, primaryvertexKalman,
               # arichring, arichreco, singletrackalignment,
-              # adcreco, backovreco, gasckovreco,
+               adcreco, backovreco, gasckovreco,
                cafmaker
              ]
 

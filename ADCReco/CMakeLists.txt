@@ -12,6 +12,7 @@ cet_build_plugin(ADCReco art::module
     		 art_root_io::TFileService_service
     		 messagefacility::MF_MessageLogger
     		 ROOT::Hist
+    		 ROOT::Tree
     		 BASENAME_ONLY
 		)
 
