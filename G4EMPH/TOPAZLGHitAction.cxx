@@ -282,10 +282,10 @@ namespace emph
       if (postVolName.find("LG") == std::string::npos) return;     
       const G4ThreeVector posPost = step->GetPostStepPoint()->GetPosition();
       if (fZGlassUpstreamFace == DBL_MAX) {
-         std::cerr << " TOPAZLGHitAction::SteppingActionEMShowers fZGlassUpstreamFace not set " << std::endl;
+         //std::cerr << " TOPAZLGHitAction::SteppingActionEMShowers fZGlassUpstreamFace not set " << std::endl;
         if ((postVolName.find("LG_glass") == 0)) {
           fZGlassUpstreamFace = posPost[2];
-	    std::cerr << " TOPAZLGHitAction::SteppingActionEMShowers fZGlassUpstreamFace is now " << fZGlassUpstreamFace << std::endl;
+	   // std::cerr << " TOPAZLGHitAction::SteppingActionEMShowers fZGlassUpstreamFace is now " << fZGlassUpstreamFace << std::endl;
 	}
       }
       if ((postVolName.find("LG_glass") == std::string::npos) ||  

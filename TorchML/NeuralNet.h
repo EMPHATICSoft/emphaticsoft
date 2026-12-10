@@ -26,6 +26,7 @@ namespace tml {
     void loadModel(const std::string& path);
 
     at::Tensor predict(std::vector<at::Tensor> inputs); 
+    std::vector<at::Tensor> multipredict(std::vector<at::Tensor> inputs);
 
   private:
     struct Impl; // forward-declare Torch implementation

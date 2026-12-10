@@ -5,8 +5,23 @@ standard_getdataML:
   module_type: 	  GetDataML 
   LabelHits:      "arichcluster"
   SimTrackLabel:  "geantgen"
-  FillTree:       true
+  RecoTrackLabel: "singletrackKalman" 
 
+  # sim::ARICHHit producer -- the true Cherenkov photons, whose G4 ancestor
+  # identifies the particle that actually made the ring. Same module as
+  # SimTrackLabel; defaults to it if omitted.
+  ARICHSimHitLabel: "geantgen"
+  # reject events where no single ancestor owns this fraction of the photons
+  # (overlapping rings -> the truth label would be ambiguous)
+  MinRingPurity:  0.8
+
+  FillTree:       true
+  TorchFile: 	  "arich_trainining.pt"
+
+  # Padding width of the per-hit arrays (hit_x/hit_y/hit_t/...). Rows longer
+  # than this are truncated and the event is counted in the endJob warning, so
+  # raise it if that warning fires. ~2 kB/event at 96.
+  MaxHits:        96
 }
 
 END_PROLOG

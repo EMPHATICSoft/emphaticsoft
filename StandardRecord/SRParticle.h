@@ -42,7 +42,8 @@ namespace caf {
     TLorentzVector          fGvtx;          ///< Vertex needed by generater (genie) to rebuild 
                                             ///< genie::EventRecord for event reweighting
     int                     frescatter;     ///< rescatter code
-  //public:
+    std::string		    fvolume; 	   /// creation volume of the particle
+    bool                    fcrossedArich;  ///< entered an ARICH radiator volume
 
     // Standard constructor.  If the mass is not supplied in the
     // argument, then the PDG mass is used.
@@ -94,7 +95,7 @@ namespace caf {
     std::string Process()   const;
     std::string EndProcess()   const;
     void SetEndProcess(std::string s);
-
+    
     // Accessors for daughter information.  Note that it's possible
     // (even likely) for a daughter track not to be included in a
     // Particle list, if that daughter particle falls below the energy cut.
@@ -104,6 +105,17 @@ namespace caf {
 
     // Accessors for trajectory information.
     unsigned int NumberTrajectoryPoints() const;
+
+    //Volume functions
+    void SetVolume(std::string vol);
+    std::string GetVolume() const;
+
+    // ARICH radiator crossing
+    void                  SetCrossedArich(bool c);
+    bool                  CrossedArich() const;
+    void                  SetArichEntry(TLorentzVector const& pos, TLorentzVector const& mom);
+    const TLorentzVector& ArichPos() const;
+    const TLorentzVector& ArichMom() const;
 
     // To avoid confusion with the X() and Y() methods of MCTruth
     // (which return Feynmann x and y), use "Vx,Vy,Vz" for the
@@ -238,7 +250,7 @@ inline       double          caf::SRParticle::Gvy()                    const { r
 inline       double          caf::SRParticle::Gvz()                    const { return fGvtx.Z();                          }
 inline       double          caf::SRParticle::Gvt()                    const { return fGvtx.T();                          }
 inline       int             caf::SRParticle::FirstDaughter()          const { return *(fdaughters.begin());              }
-inline       int             caf::SRParticle::LastDaughter()           const { return *(fdaughters.rbegin());             }
+//inline       int             caf::SRParticle::LastDaughter()           const { return *(fdaughters.rbegin());             }
 inline       int             caf::SRParticle::Rescatter()              const { return frescatter;                         }
 inline const caf::SRTrajectory& caf::SRParticle::Trajectory()         const { return ftrajectory;                        }
 inline       double          caf::SRParticle::Weight()                 const { return fWeight;                            }
@@ -259,6 +271,12 @@ inline       void            caf::SRParticle::AddDaughter(int const trackID)    
 inline       void            caf::SRParticle::SetPolarization(TVector3 const& p) { fpolarization = p;                         }
 inline       void            caf::SRParticle::SetRescatter(int code)             { frescatter    = code;                      }
 inline       void            caf::SRParticle::SetWeight(double wt)               { fWeight       = wt;                        }
+
+inline	     void	     caf::SRParticle::SetVolume(std::string vol)	 { fvolume = vol;			      }
+inline	     std::string     caf::SRParticle::GetVolume()		   const { return fvolume;			      }
+
+inline       void            caf::SRParticle::SetCrossedArich(bool c)            { fcrossedArich = c;                         }
+inline       bool            caf::SRParticle::CrossedArich()               const { return fcrossedArich;                      }
 
 // definition of the < operator
 inline       bool            caf::SRParticle::operator<( const caf::SRParticle& other ) const { return ftrackId < other.ftrackId; }

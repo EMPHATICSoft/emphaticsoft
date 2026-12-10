@@ -1,0 +1,8 @@
+///////////////////////////////////////////////////////////////////////////
+/// \brief  ringNN art service, see RingNNService.h
+//////////////////////////////////////////////////////////////////////////
+
+#include "ARICHReco/service/NoiseRemoverService.h"
+#include "art/Framework/Services/Registry/ServiceDefinitionMacros.h"
+
+DEFINE_ART_SERVICE(emph::NoiseRemoverService)

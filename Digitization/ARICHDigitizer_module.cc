@@ -7,13 +7,12 @@
 ///            2. Each simulated photon hit is filtered by quantum efficiency
 ///               (PMT::ifDet) and by an arrival-time cut, then converted into a
 ///               leading-edge + trailing-edge pair of TRB3RawDigits.
-///            3. Detector imperfections are injected to make the output look
-///               like real data: dead channels are dropped, a low-efficiency
-///               region is suppressed, and a high-noise region gets extra hits.
-///            4. Additional noise models (after-pulses, cross-talk, intrinsic
-///               uniform noise, data-driven unmatched hits) live in the
-///               commented-out blocks at the end of produce() and can be
-///               re-enabled once the supporting ROOT input files are available.
+///            3. Detector imperfections: dead channels are dropped, a low-efficiency
+///               region is suppressed, a random HitDropout removes photo-hits.
+///            4. With IncludeNoise: cross-talk on the neighbours of real hits, and the
+///               data-driven residual map (ResidualMapFile, see LoadResidualMap()):
+///               floor, crossing-relative light, window hot spot and thinning of
+///               simulated photon hits where the MC is above data.
 ///
 ///          Conventions / things to know for future maintainers:
 ///            - Times are handled in "coarse counter" units of 5 ns, as doubles.
@@ -39,18 +38,15 @@
 #include <cmath>
 #include <iostream>
 #include <string>
-#include <thread>
 #include <vector>
-#include <bitset>
 
 // ROOT includes
 #include "TFile.h"
-#include "TH1F.h"
-#include "TH2I.h"
 #include "TH2D.h"
 #include "TTree.h"
 #include "TRandom3.h"
-#include "TF1.h"
+#include "TH1D.h"
+#include "TVector3.h"
 // Framework includes
 #include "art/Framework/Core/EDProducer.h"
 #include "art/Framework/Core/ModuleMacros.h"
@@ -58,8 +54,6 @@
 #include "art/Framework/Principal/Handle.h"
 #include "art_root_io/TFileService.h"
 #include "art/Framework/Services/Registry/ServiceHandle.h"
-#include "canvas/Persistency/Common/Ptr.h"
-#include "canvas/Persistency/Common/PtrVector.h"
 #include "messagefacility/MessageLogger/MessageLogger.h"
 #include "cetlib/filesystem.h"
 
@@ -70,7 +64,6 @@
 #include "ChannelMap/service/ChannelMapService.h"
 #include "Geometry/service/GeometryService.h"
 #include "Utilities/PMT.h"
-#include "Geant4/G4PhysicalConstants.hh"
 
 ///package to illustrate how to write modules
 ///
@@ -100,24 +93,21 @@ namespace emph{
   	    ~ARICHDigitizer();
     
   	    void produce(art::Event& evt);
-	    void ApplyDarkNoise(const std::vector<sim::ARICHHit>& MCHits);
-	    void GetTrailHits(const std::vector<sim::ARICHHit>& MCHits);
 	    uint32_t GetFpgaHeaderWord(int fpga_board_id);
 	    uint32_t GetTDCMeasurementWord(int channel_id, bool Leading_hit, int coarse_counter, int fine_time);		
 	    std::pair<int,uint32_t> CheckPair(std::pair<int,uint32_t> course_epoch);
-	    rawdata::TRB3RawDigit MakeDigit(int board, int channel, bool isLeading, double t, int start_coarse_counter, bool isNoise);
+	    rawdata::TRB3RawDigit MakeDigit(int board, int channel, bool isLeading, double t, int start_coarse_counter, bool isNoise, double jitter_ns);
 	    void FillNeighborMap();
 
-	    // ---- in-peak noise injection (dark counts + cross-talk) ----
 	    // Recover the 4-digit block number from a (HiLo, channel) pair. This is the
 	    // exact inverse of sim::ARICHHit::GetHiLo()/GetChannel() (doc EMPHATIC-1407 V3)
-	    // and lets us go channel -> block -> (x,y) so we can read the x-y dark map.
+	    // and lets us go channel -> block -> anode (x,y) position.
 	    int  BlockFromHiLoChannel(int hilo, int channel);
-	    // Build the per-electronics-channel expected dark-hit count by sampling the
-	    // x-y dark map at each pixel's position. Also fills a (board,channel) diagnostic
-	    // histogram so the channel-space and x-y maps can be cross-checked.
-	    void BuildChannelDarkMap();
-	    // Append the leading+trailing pair for one (noise) hit to the output vector.
+	    void LoadResidualMap();
+	    double DrawGamma(double k); // mean 1, shape k (Marsaglia-Tsang)
+	    // Append the leading+trailing pair for one hit (physics or noise) to the output
+	    // vector. One lead jitter is drawn per hit and the trailing edge is placed at
+	    // lead + ToT, so the pulse width is not smeared by two independent jitters.
 	    void PushPair(std::vector<rawdata::TRB3RawDigit>& out, const cmap::EChannel echan,
 	                  double t, int start_coarse_counter, bool isNoise);
 
@@ -135,27 +125,41 @@ namespace emph{
 	 private:
   	     std::string fG4Label;
 	     art::ServiceHandle<geo::GeometryService> fGeo;	
-	     std::vector<int> HitPixels;
-	     std::vector<double> HitTime;
-  	     //std::unordered_map<int,int> fSensorMap;
-	     float fCalibration;    //to be fixed later (ADC conversion not yet implemented)
-	     bool fIncludeNoise;	 //fhicl flag: master switch for the in-peak dark + cross-talk injection
+	     bool fIncludeNoise;	 //fhicl flag: master switch for cross-talk + residual-map injection
 	     bool fFillTree;        //fhicl flag: fill the per-event diagnostic TTree (wavelengths before/after QE)
 	     double fTriggerDelayNs; //run-dependent peak position wrt reference, in ns (set in beginRun)
 
-	     // --- in-peak noise configuration (fhicl) ---
-	     std::string fDarkMapFile; //path to the per-energy dark_count_map.root (see make_dark_count_map.C)
+	     // --- digitization / noise configuration (fhicl) ---
+	     double fLeadJitterNs;     //leading-edge jitter sigma, ns
+	     double fToTMeanNs;        //time-over-threshold mean, ns (data r2408 in-time: 30.3)
+	     double fToTSigmaNs;       //time-over-threshold sigma, ns (data r2408 in-time: 3.26)
+	     double fHitDropout;       //random fraction of photo-hits removed (efficiency stand-in)
 	     double fXTalkProb;        //per-neighbour cross-talk probability (hand-tuned; no data source yet)
-	     // Signal/selection window [ns]. Dark hits are spread flat across it; it must
-	     // match the window used to build the map (T_SIG_LO/HI in make_dark_count_map.C).
-	     double fSigTimeLo;
-	     double fSigTimeHi;
 
-	     std::map<cmap::EChannel,double> fChannelDarkExp;
-	     TH2D* fDarkInSignal = nullptr; //x-y map (expected dark hits in signal window), owned, loaded in beginRun
-	     TH2D* fChanDarkMap  = nullptr; //diagnostic: same rate re-binned in (board,channel) for the consistency check
-	     std::string *user_build; 
-	
+	     // --- data-driven residual map (fhicl ResidualMapFile, built by make_residual_map.py) ---
+	     // Everything the simulation still misses vs data, as per-channel hit probabilities:
+	     //   floor            events with ARICH activity (contains the data's in-time noise)
+	     //   xrel_same/other  vs distance D from the anode a charged particle entered (wavelength==0 hit),
+	     //                    for channels in the same / another MaPMT
+	     //   xdrop_same/other where the MC is ABOVE data (window light 13-30 mm in the crossed MaPMT, ring band
+	     //                    + tail once the floor is added), simulated photon hits are thinned instead
+	     //   window spot      fixed region of one MaPMT (data: centre tube HiLo 4), only when that tube is
+	     //                    crossed, A_p * f(D) with a per-event gamma intensity shared by its channels
+	     std::string fResidualMapFile;
+	     struct ResChan { cmap::EChannel echan; int hilo; double x, y; double floor; double spotAmp; };
+	     std::vector<ResChan> fRes;        //all ARICH channels with their anode position (mm)
+	     TH1D* fXrelSame  = nullptr;       //owned
+	     TH1D* fXrelOther = nullptr;       //owned
+	     TH1D* fSpotDist  = nullptr;       //owned, f(D) of the spot
+	     TH1D* fXdropSame  = nullptr;      //owned: P(drop a simulated photon hit) vs D, crossed MaPMT
+	     TH1D* fXdropOther = nullptr;      //owned: same, other MaPMTs
+	     TH1D* fXrelGap    = nullptr;      //owned: crossing between MaPMTs (G4 plane marker), all channels vs D
+	     int   fNCrossCheckBad = 0;        //anode-crossing points further than 6 mm from their anode (frame check)
+	     std::map<cmap::EChannel,size_t> fResIndex; //echan -> index in fRes
+	     int    fSpotHiLo   = -1;
+	     double fSpotGammaK = 1.;
+	     double HistAt(const TH1D* h, double x) const; //bin content, under/overflow -> first/last bin
+
 	     std::map<cmap::EChannel,std::vector<cmap::EChannel>> channel_neighbor;
 
 	     TTree *fTest;
@@ -172,16 +176,13 @@ ARICHDigitizer::ARICHDigitizer(fhicl::ParameterSet const& pset)
     fG4Label (pset.get<std::string>("G4Label")),
     fIncludeNoise(pset.get<bool>("IncludeNoise")),
     fFillTree(pset.get<bool>("FillTree")),
-    // New in-peak-noise parameters. Defaults keep old behaviour (empty map path ->
-    // dark injection simply skipped) so existing fcl files don't need changes.
-    fDarkMapFile(pset.get<std::string>("DarkMapFile","")),
+    fLeadJitterNs(pset.get<double>("LeadJitterNs",4.0)),
+    fToTMeanNs  (pset.get<double>("ToTMeanNs",30.3)),
+    fToTSigmaNs (pset.get<double>("ToTSigmaNs",3.26)),
+    fHitDropout (pset.get<double>("HitDropout",0.26)),
     fXTalkProb  (pset.get<double>("XTalkProb",0.07)),
-    fSigTimeLo  (pset.get<double>("SigTimeLo",-290.)),
-    fSigTimeHi  (pset.get<double>("SigTimeHi",-260.))
-    // makes near the track - ring-subtract MC the same way before trusting 6.1.
+    fResidualMapFile(pset.get<std::string>("ResidualMapFile",""))
 {
- //    fEvent = 0;
- // fSensorMap.clear();
  rand_gen = new TRandom3(0);
  this->produces<std::vector<rawdata::TRB3RawDigit> >("ARICH");
 }
@@ -211,72 +212,28 @@ void ARICHDigitizer::beginJob()
 //.....................................................................
 void ARICHDigitizer::beginRun(art::Run &run){
 
-  user_build = (std::string*)getenv("CETPKG_SOURCE");
-  std::cout << "histpath: " << user_build << std::endl;
-  
   // Peak position wrt the reference time. Kept in ns: the old form,
   // int(-559./5), truncated to -111 coarse counts = -555 ns, silently moving
   // the peak by 4 ns for these runs and allowing tuning only in 5 ns steps.
   if(run.run() < 2000) fTriggerDelayNs = -559.;
   else                 fTriggerDelayNs = -269.;
 
-  if(!fIncludeNoise) return; // dark/cross-talk injection disabled -> nothing else to set up
+  if(!fIncludeNoise) return; // cross-talk/residual injection disabled -> nothing else to set up
 
   // Neighbour map (for cross-talk). Was previously only built inside the
   // commented-out RunInfoFile block; it only needs the channel map.
   FillNeighborMap();
-
-  // Load the per-energy dark map produced by make_dark_count_map.C. The relevant
-  // object is "dark_in_signal": expected dark hits per pixel inside the signal
-  // window. The file is chosen per dataset via the DarkMapFile fcl parameter
-  if(fDarkMapFile.empty()){
-    mf::LogWarning("ARICHDigitizer")
-      << "IncludeNoise is true but DarkMapFile is empty; dark-count injection disabled.";
-    return;
-  }
- 
-  std::string mapPath = fDarkMapFile;
-  if (!cet::file_exists(mapPath)) {
-    const char* srcDir = getenv("CETPKG_SOURCE");
-    if (!srcDir) {
-      mf::LogWarning("ARICHDigitizer")
-        << "CETPKG_SOURCE is not set and " << fDarkMapFile
-        << " is not in the working directory; dark-count injection disabled.";
-      return;
-    }
-    mapPath = srcDir + std::string("/Digitization/") + fDarkMapFile;
-  }
-
-  TFile* fmap = TFile::Open(mapPath.c_str(), "READ");
-  if (!fmap || fmap->IsZombie()) {
-    mf::LogWarning("ARICHDigitizer") << "Could not open dark map file " << mapPath
-                                     << "; dark-count injection disabled.";
-    return;
-  } 
-
-    TH2D* hmap = dynamic_cast<TH2D*>(fmap->Get("dark_in_signal"));
-    if(!hmap){
-      mf::LogWarning("ARICHDigitizer") << "Neither the split maps nor 'dark_in_signal' "
-        << "found in " << fDarkMapFile << "; dark-count injection disabled.";
-      fmap->Close();
-      return;
-    }
-    mf::LogWarning("ARICHDigitizer") << "No activity-conditional split in " << fDarkMapFile
-      << "; falling back to the unconditional 'dark_in_signal' map "
-      << "(same background injected on every event regardless of activity).";
-    fDarkInSignal = hmap;
-
-  fmap->Close();
-
-  BuildChannelDarkMap();
+  LoadResidualMap();
 }
 
 //.....................................................................
 void ARICHDigitizer::endRun(art::Run &run){
-  // fChanDarkMap is owned by TFileService (made with tfs->make), so we do NOT
-  // delete it here. The dark maps were detached from their file, so we own them.
-  fChannelDarkExp.clear();
-  delete fDarkInSignal; fDarkInSignal = nullptr;
+  // the residual-map histograms were cloned and detached from their file, so we own them
+  fRes.clear();
+  delete fXrelSame; fXrelSame = nullptr; delete fXrelOther; fXrelOther = nullptr;
+  delete fXdropSame; fXdropSame = nullptr; delete fXdropOther; fXdropOther = nullptr;
+  delete fXrelGap; fXrelGap = nullptr;
+  delete fSpotDist; fSpotDist = nullptr; fResIndex.clear();
   channel_neighbor.clear();
 }
 
@@ -288,9 +245,9 @@ void ARICHDigitizer::endRun(art::Run &run){
 //   start_coarse_counter : per-event reference coarse counter (see produce()).
 //   isNoise   : false = physics hit (apply the run-dependent trigger delay),
 //               true  = injected noise hit (no trigger delay).
-// The leading/trailing edges are separated by a ~20 ns Gaussian gap so the pulse
-// has a realistic width; both edges also get a Gaussian jitter.
-rawdata::TRB3RawDigit ARICHDigitizer::MakeDigit(int board, int channel, bool isLeading, double t, int start_coarse_counter, bool isNoise){
+//   jitter_ns : offset added to this edge, in ns. PushPair() draws one lead jitter
+//               per hit and passes lead_jitter + ToT for the trailing edge.
+rawdata::TRB3RawDigit ARICHDigitizer::MakeDigit(int board, int channel, bool isLeading, double t, int start_coarse_counter, bool isNoise, double jitter_ns){
 
     uint32_t fpga_header_word = GetFpgaHeaderWord(board);
 
@@ -301,10 +258,6 @@ rawdata::TRB3RawDigit ARICHDigitizer::MakeDigit(int board, int channel, bool isL
     double trigger_delay_coarse;
     if(!isNoise) trigger_delay_coarse = fTriggerDelayNs/5.;
     else trigger_delay_coarse = fTriggerDelayNs/5.;
-
-
-    const double jitter_ns = isLeading ? rand_gen->Gaus(0., 4)
-                                       : rand_gen->Gaus(20., 3.); //it can use data driven distribution
 
 
     // Full time in coarse-counter units, fractional part retained.
@@ -395,125 +348,109 @@ int ARICHDigitizer::BlockFromHiLoChannel(int hilo, int channel)
 }
 
 //.....................................................................
-// Translate the x-y dark map (dark_in_signal) into a per-electronics-channel
-// expected count, which is what produce() needs to inject hits channel-by-channel.
-// For every ARICH channel we recover its block -> (x,y) position and read the map
-// at that point. A (board,channel) diagnostic histogram is filled in parallel so
-// the channel-space and x-y views can be compared (their integrals should agree
-// up to pixels that fall outside the binned acceptance).
-void ARICHDigitizer::BuildChannelDarkMap()
+// Residual map (make_residual_map.py). Objects, all optional:
+//   TH2D floor        [HiLo 0..8 x DChannel 0..63]  per-event hit probability, every event
+//   TH1D xrel_same    vs D [mm]: channels in the crossed MaPMT
+//   TH1D xrel_other   vs D [mm]: channels in the other MaPMTs
+//   TH1D xdrop_same/xdrop_other vs D: probability to drop a simulated photon hit (MC above data)
+//   TH2D window_spot  [HiLo x DChannel] spot amplitude A_p;  TH1D spot_dist f(D);
+//   TH1D spot_params  bin1 = HiLo that must be crossed, bin2 = gamma shape k
+// D = distance between the channel's anode and the anode the charged particle entered.
+// Spot: g ~ Gamma(k)/k per event (mean 1), s = min(A_p f(D), 0.95), lambda = k*((1-s)^(-1/k) - 1),
+// P = 1 - exp(-lambda g)  (so <P> = s). The stored values are already divided by (1 - MC occupancy).
+void ARICHDigitizer::LoadResidualMap()
 {
-    fChannelDarkExp.clear();
-    if(!fDarkInSignal) return;
-
-    art::ServiceHandle<cmap::ChannelMapService> cmap;
-    auto echanMap = cmap->EMap();
-
-    // PMT::GetPosfromBlockNumber only uses geometric constants, so any PMT works.
-    arich_util::PMT pmt0 = fGeo->Geo()->GetPMT(0);
-
-    // Diagnostic histogram: x = FPGA board (4-15), y = TDC channel (0-63).
-    art::ServiceHandle<art::TFileService const> tfs;
-    fChanDarkMap = tfs->make<TH2D>("chan_dark_map",
-        "Expected dark hits in signal window (channel space);board;channel",
-        12, 4, 16, 64, 0, 64);
-
-    double sum_chan = 0.;
-    for (auto it = echanMap.begin(); it != echanMap.end(); ++it) {
-        auto dchan = it->second;
-        if (dchan.DetId() != geo::ARICH) continue;
-
-        int block = BlockFromHiLoChannel(dchan.HiLo(), dchan.Channel());
-        std::vector<float> pos = pmt0.GetPosfromBlockNumber(block); // {x,y,z} mm
-        if (pos.size() < 2) continue;
-
-        int bin = fDarkInSignal->FindBin(pos[0], pos[1]);
-        double exp = fDarkInSignal->GetBinContent(bin);
-        if (exp <= 0.) continue;
-
-	auto echan = cmap->ElectChan(it->second);
-        fChannelDarkExp[echan] = exp;
-        sum_chan += exp;
-        fChanDarkMap->Fill(echan.Board(), echan.Channel(), exp);
+    fRes.clear(); fResIndex.clear(); fSpotHiLo = -1;
+    delete fXrelSame; fXrelSame = nullptr; delete fXrelOther; fXrelOther = nullptr; delete fSpotDist; fSpotDist = nullptr;
+    delete fXdropSame; fXdropSame = nullptr; delete fXdropOther; fXdropOther = nullptr;
+    delete fXrelGap; fXrelGap = nullptr;
+    if(fResidualMapFile.empty()) return;
+    std::string path = fResidualMapFile;
+    if(!cet::file_exists(path)){
+      const char* srcDir = getenv("CETPKG_SOURCE");
+      if(srcDir) path = srcDir + std::string("/Digitization/") + fResidualMapFile;
     }
-
-    // Consistency check: total expected dark hits seen channel-by-channel vs the
-    // integral of the x-y map. A large gap means pixels are landing in the wrong
-    // bins (coordinate/channel mismatch) or outside the map acceptance.
-    double sum_xy = fDarkInSignal->Integral();
-    mf::LogInfo("ARICHDigitizer")
-        << "Dark map loaded: " << fChannelDarkExp.size() << " live channels, "
-        << "sum(channel)=" << sum_chan << " vs integral(x-y)=" << sum_xy
-        << " (ratio " << (sum_xy>0 ? sum_chan/sum_xy : 0.) << ")";
+    TFile* f = TFile::Open(path.c_str(), "READ");
+    if(!f || f->IsZombie()){
+      mf::LogWarning("ARICHDigitizer") << "Could not open residual map " << path << "; residual injection disabled.";
+      return;
+    }
+    auto own = [](TH1D* h, const char* n) -> TH1D* {
+      if(!h) return nullptr;
+      TH1D* c = (TH1D*)h->Clone(n);
+      c->SetDirectory(nullptr);
+      return c;
+    };
+    TH2D* hfloor = dynamic_cast<TH2D*>(f->Get("floor"));
+    TH2D* hspot  = dynamic_cast<TH2D*>(f->Get("window_spot"));
+    TH1D* par    = dynamic_cast<TH1D*>(f->Get("spot_params"));
+    fXrelSame  = own(dynamic_cast<TH1D*>(f->Get("xrel_same")),  "res_xrel_same");
+    fXrelOther = own(dynamic_cast<TH1D*>(f->Get("xrel_other")), "res_xrel_other");
+    fSpotDist  = own(dynamic_cast<TH1D*>(f->Get("spot_dist")),  "res_spot_dist");
+    fXdropSame  = own(dynamic_cast<TH1D*>(f->Get("xdrop_same")),  "res_xdrop_same");
+    fXdropOther = own(dynamic_cast<TH1D*>(f->Get("xdrop_other")), "res_xdrop_other");
+    fXrelGap    = own(dynamic_cast<TH1D*>(f->Get("xrel_gap")),    "res_xrel_gap");   // optional (maps from 2026-12-10)
+    if(hspot && par && fSpotDist){
+      fSpotHiLo   = (int)std::lround(par->GetBinContent(1));
+      fSpotGammaK = par->GetBinContent(2);
+      if(!(fSpotGammaK > 0.)) fSpotGammaK = 1.;
+    }
+    art::ServiceHandle<cmap::ChannelMapService> cmap;
+    arich_util::PMT pmt0 = fGeo->Geo()->GetPMT(0); // GetPosfromBlockNumber only uses geometric constants
+    double sumFloor = 0.; int nSpot = 0;
+    for(int hl = 0; hl < 9; ++hl) for(int ch = 0; ch < 64; ++ch){
+      std::vector<float> pos = pmt0.GetPosfromBlockNumber(BlockFromHiLoChannel(hl, ch));
+      if(pos.size() < 2) continue;
+      cmap::DChannel dc; dc.SetDetId(geo::ARICH); dc.SetHiLo(hl); dc.SetChannel(ch);
+      const double fl = hfloor ? std::min(std::max(hfloor->GetBinContent(hl + 1, ch + 1), 0.), 0.95) : 0.;
+      const double sa = (fSpotHiLo >= 0 && hspot) ? std::max(hspot->GetBinContent(hl + 1, ch + 1), 0.) : 0.;
+      fRes.push_back({cmap->ElectChan(dc), hl, pos[0], pos[1], fl, sa});
+      fResIndex[fRes.back().echan] = fRes.size() - 1;
+      sumFloor += fl; if(sa > 0.) ++nSpot;
+    }
+    f->Close();
+    mf::LogInfo("ARICHDigitizer") << "Residual map loaded from " << path << ": floor " << sumFloor
+      << " hits/event, xrel same/other/gap " << (fXrelSame ? "yes" : "no") << "/" << (fXrelOther ? "yes" : "no")
+      << "/" << (fXrelGap ? "yes" : "no")
+      << ", spot " << nSpot << " channels in HiLo " << fSpotHiLo << " (gamma k " << fSpotGammaK << ")";
 }
+
+double ARICHDigitizer::HistAt(const TH1D* h, double x) const
+{
+    if(!h) return 0.;
+    const int b = std::min(std::max(h->GetXaxis()->FindFixBin(x), 1), h->GetNbinsX());
+    return h->GetBinContent(b);
+}
+
+double ARICHDigitizer::DrawGamma(double k0)
+{
+    // Gamma(shape k0, scale 1/k0): mean 1, variance 1/k0. Marsaglia-Tsang needs shape >= 1;
+    // for k0 < 1 draw Gamma(k0+1) and multiply by U^(1/k0).
+    const double k = (k0 < 1.) ? k0 + 1. : k0;
+    const double d = k - 1./3., c = 1./std::sqrt(9.*d);
+    double x, v, u;
+    do {
+      do { x = rand_gen->Gaus(0.,1.); v = 1. + c*x; } while(v <= 0.);
+      v = v*v*v; u = rand_gen->Uniform(0,1);
+    } while(!(u < 1. - 0.0331*x*x*x*x || std::log(u) < 0.5*x*x + d*(1. - v + std::log(v))));
+    double gam = d*v;
+    if(k0 < 1.) gam *= std::pow(rand_gen->Uniform(0,1), 1./k0);
+    return gam/k0;
+}
+
 //.....................................................................
 // Convenience: emit the leading + trailing edge for a single hit.
 void ARICHDigitizer::PushPair(std::vector<rawdata::TRB3RawDigit>& out,
                               cmap::EChannel echan, double t,
                               int start_coarse_counter, bool isNoise)
 {
-    out.push_back(MakeDigit(echan.Board(), echan.Channel(), true,  t, start_coarse_counter, isNoise));
-    out.push_back(MakeDigit(echan.Board(), echan.Channel(), false, t, start_coarse_counter, isNoise));
-}
-
-//.....................................................................
-/* void ARICHDigitizer::FillSensorMap()
-  {
-    art::ServiceHandle<cmap::ChannelMapService> cmap;
- 
-    auto echanMap = cmap->EMap();
-    for (auto it=echanMap.begin(); it != echanMap.end(); ++it) {
-      auto dchan = it->second;
-      if (dchan.DetId() == geo::SSD) {
-	fSensorMap[dchan.HiLo()] = dchan.Channel();
-	//std::cout << dchan.HiLo() << "," << dchan.Channel() << std::endl;
-	}	 
-     }
-    	
-  }
-*/
-//......................................................................
-
-// Evaluate dark-count noise across all PMT anodes and merge it with the real
-// hits (fills the HitPixels/HitTime members).
-// NOTE: this routine is currently NOT called from produce(); it is kept for when
-// the dark-noise model is wired into the main digitization path.
-void ARICHDigitizer::ApplyDarkNoise(const std::vector<sim::ARICHHit>& MCHits){
-
-
-  for(size_t k=0;k<MCHits.size(); k++)  // copies the simulated hits and checks if detectable using QE
-  {
-    int block = MCHits[k].GetBlockNumber(); 
-    const arich_util::PMT& pmt = fGeo->Geo()->FindPMTByBlockNumber(block); //since all pmt have the same QE, we can use the 0
-    double e = MCHits[k].GetEnergyDepo();
-    double wavelength = h_Planck*c_light/e; // in mm
-
-    if(!pmt.ifDet(wavelength)) continue;
-    HitPixels.push_back(MCHits[k].GetBlockNumber());
-    HitTime.push_back(MCHits[k].GetTime()*1e9); // in ns	
-  }
-		
-  int nPMT= fGeo->Geo()->NPMTs();
-  double window, hittime;
-  for(int i=0;i<nPMT;i++)      //evaluates the dark noise over all the PMT anodes 
-  {
-    const arich_util::PMT& pmt = fGeo->Geo()->GetPMT(i);
-    if(!pmt.IsOn()) continue;
-    window = pmt.GetTriggerWin();
-    for(int j=-int(window)-1; j < int(window)+1; j++) { // per ns
-      hittime = pmt.GetDarkRate();
-      if(hittime < 0) continue;
-      hittime += j;
-      if(abs(hittime) > window) continue;
-      std::vector<int>::iterator it = find(HitPixels.begin(), HitPixels.end(), pmt.PMTnum());
-      if(it != HitPixels.end()) {
-        if(HitTime[it - HitPixels.begin()] > hittime) HitTime[it - HitPixels.begin()] = hittime;
-      } else {
-        HitPixels.push_back(pmt.PMTnum());
-        HitTime.push_back(hittime);
-      }
-    }
-  }
+    // ToT from the data in-time distribution (r2408: 30.3 +- 3.3 ns). The old scheme
+    // (lead Gaus(0,4), trail Gaus(20,3) drawn independently) gave 20 +- 5 ns.
+    const double lead_j = rand_gen->Gaus(0., fLeadJitterNs);
+    double tot = rand_gen->Gaus(fToTMeanNs, fToTSigmaNs);
+    if(tot < 5.) tot = 5.;   //keep trail after lead
+    out.push_back(MakeDigit(echan.Board(), echan.Channel(), true,  t, start_coarse_counter, isNoise, lead_j));
+    out.push_back(MakeDigit(echan.Board(), echan.Channel(), false, t, start_coarse_counter, isNoise, lead_j + tot));
 }
 
 //......................................................................
@@ -661,21 +598,68 @@ void ARICHDigitizer::produce(art::Event& evt)
  
       nhits_sim =0;
       nhits_noise=0;
-      std::vector<int> parent_id;
 
       // Real data almost always has at most one hit per sensor per event; we track
-      // which electronics channels are already used to enforce that (with a small
-      // probability of allowing a second hit, see below).
+      // which electronics channels are already used to enforce that.
       std::vector<cmap::EChannel> used_echan;
 
       // Real (physics) hits placed this event, as (channel, coarse-time). Used below
       // to seed cross-talk on neighbouring channels.
       std::vector<std::pair<cmap::EChannel,double>> realHits;
 
+      bool   crossed   = false;   //a charged (non-electron) particle crossed the photodetector plane
+      bool   crossGap  = false;   //... between MaPMTs (no anode entered): gap profile, no same-tube terms
+      int    crossHiLo = -1;      //MaPMT of the crossed anode (-1 for a gap crossing)
+      double crossTime = 0.;      //its time (coarse units): crossing-related light is prompt
+      double crossX = 0., crossY = 0.; //TRUE crossing point (mm, ARICH frame = GetPosfromBlockNumber's)
+
+
+      // Pre-pass: where a charged (non-electron) particle crossed the photodetector plane. The residual map's
+      // crossing profiles, spot and thinning are functions of the distance from this POINT (since 2026-12-10;
+      // before, from the crossed anode's centre, which could not tell which neighbour is nearest).
+      //   1. first wavelength==0 ARICHHit (particle entering an anode; the first = the beam particle): its
+      //      G4 position (global, entry into the anode) minus the ARICH centre;
+      //   2. otherwise the first plane-crossing marker (wavelength < 0, block -1; ARICHHitAction): crossing
+      //      in a gap between MaPMTs -> xrel_gap for every channel, other-MaPMT thinning, no spot.
+      if(!fRes.empty()){
+        const TVector3 ac = fGeo->Geo()->GetARICHCenrterPos();
+        for(size_t i = 0; i < arichHits->size(); i++){
+          sim::ARICHHit ah = (*arichHits)[i];
+          if(ah.GetWavelength() != 0. || ah.GetTime()*1e9 > 1000) continue;
+          const int hl = ah.GetHiLo();
+          std::vector<float> cp = fGeo->Geo()->GetPMT(0).GetPosfromBlockNumber(BlockFromHiLoChannel(hl, ah.GetChannel()));
+          if(cp.size() < 2) continue;
+          crossed = true; crossHiLo = hl; crossTime = ah.GetTime()*1e9/5.;
+          crossX = ah.GetPosx() - ac.X(); crossY = ah.GetPosy() - ac.Y();
+          // frame check: the entry point must lie on its own anode (6 mm pixels); fall back to the centre if not
+          if(std::hypot(crossX - cp[0], crossY - cp[1]) > 6.){
+            if(fNCrossCheckBad++ < 5)
+              mf::LogWarning("ARICHDigitizer") << "anode-crossing point (" << crossX << ", " << crossY
+                << ") is " << std::hypot(crossX - cp[0], crossY - cp[1]) << " mm from its anode centre ("
+                << cp[0] << ", " << cp[1] << "): frame mismatch? using the anode centre";
+            crossX = cp[0]; crossY = cp[1];
+          }
+          break;
+        }
+        if(!crossed){
+          for(size_t i = 0; i < arichHits->size(); i++){
+            sim::ARICHHit ah = (*arichHits)[i];
+            if(!(ah.GetWavelength() < 0.) || ah.GetTime()*1e9 > 1000) continue;
+            crossed = true; crossGap = true; crossHiLo = -1; crossTime = ah.GetTime()*1e9/5.;
+            crossX = ah.GetPosx() - ac.X(); crossY = ah.GetPosy() - ac.Y();
+            // off the 3x3 array (|x|,|y| > 78 mm + margin): no tube to light, treat as not crossed
+            if(std::fabs(crossX) > 80. || std::fabs(crossY) > 80.) { crossed = false; crossGap = false; }
+            break;
+          }
+        }
+      }
+      const bool spotOn = crossed && crossHiLo == fSpotHiLo && fSpotDist;
+
       for(size_t i = 0; i < arichHits->size(); i++){
 	
 	 sim::ARICHHit arichhit = (*arichHits)[i];
-	 int blockID = arichhit.GetBlockNumber();	
+	 if(arichhit.GetWavelength() < 0.) continue;   // G4 plane-crossing marker (block -1): crossing info only
+	 int blockID = arichhit.GetBlockNumber();
 	 const arich_util::PMT& mpmt= fGeo->Geo()->FindPMTByBlockNumber(blockID);
 	 double wavelength =  arichhit.GetWavelength()/1e6;  // in mm 	
 
@@ -707,82 +691,118 @@ void ARICHDigitizer::produce(art::Event& evt)
 	 //check if a channel has already been used,
 	 //	 if not -> great
 	 //	 if yes -> small probability to reuse it 
+	 //std::cout << "real hit time " << time << std::endl;
+	 // The channel is claimed (used_echan) only when a digit is actually made, i.e. AFTER the
+	 // dead/low-eff/dropout/thinning vetoes below. Claiming it first (as before 2026-12-10) made the
+	 // dropout per CHANNEL: a pixel with many photoelectrons (crossed anode + window light around it)
+	 // fired with only 1-HitDropout = 0.74, and a dropped channel also blocked the residual map from
+	 // filling it. Data fires those pixels at ~0.99 (r2408/r2514, 0-4 mm from the track); now a pixel
+	 // with n photons fires with 1-HitDropout^n. Single-photon (ring) pixels are unchanged.
 	 if(find(used_echan.begin(), used_echan.end(), echan) != used_echan.end())continue;
-	 else used_echan.push_back(echan);
-	
+
 	 //dead channels
          if(isDead(echan))continue;
-	
+
 	 //Low efficiency region, allow for some digits to be make
 	 if(echan.Board() == 5 &&  echan.Channel() <= 16 && rand_gen->Uniform(0,1) > 0.003)continue; //data low eff region
 
-	if(rand_gen->Uniform(0,1) < 0.55)continue; //waiting for eff corrections
+	// random photo-detection dropout (stand-in for per-pixel efficiency corrections).
+	// Was 0.55, tuned on data decoded with the column-pair-swapped channel map; with the
+	// fixed map (2026-12-07) data ring yield is 1.65x the 0.55 MC -> 1-0.45*1.65 = 0.26.
+	// Photons only: the charged particle crossing the anode (wavelength == 0) is always on.
+	if(wavelength != 0. && rand_gen->Uniform(0,1) < fHitDropout)continue;
 
+	// residual-map thinning of photon hits where the MC is above data (relative to the crossed anode);
+	// spot channels are left to the spot model, as when the map was measured
+	if(crossed && wavelength != 0. && (fXdropSame || fXdropOther)){
+	  auto ri = fResIndex.find(echan);
+	  if(ri != fResIndex.end()){
+	    const ResChan& rc = fRes[ri->second];
+	    if(!(spotOn && rc.spotAmp > 0.)){
+	      const double D  = std::hypot(rc.x - crossX, rc.y - crossY);
+	      const double pd = HistAt(rc.hilo == crossHiLo ? fXdropSame : fXdropOther, D);
+	      if(pd > 0. && rand_gen->Uniform(0,1) < pd) continue;
+	    }
+	  }
+	}
+
+	used_echan.push_back(echan);   //one digit per channel per event (claimed here, see above)
 	nhits_sim++;
 	//Make the TRB3 raw digit
-	rawdata::TRB3RawDigit Leading_dig = MakeDigit(echan.Board(), echan.Channel(), true, time, start_coarse_counter, false);
-	rawdata::TRB3RawDigit Trailing_dig = MakeDigit(echan.Board(), echan.Channel(), false, time, start_coarse_counter,false); 
-	
-	//std::cout << Leading_dig <<  " " << (Leading_dig.GetFinalTime() - RefTime[Leading_dig.GetBoardId()])/1e3 << std::endl;
-	//std::cout << Trailing_dig << " " << (Trailing_dig.GetFinalTime() - RefTime[Trailing_dig.GetBoardId()])/1e3 << std::endl;
-	ArichRawD->push_back(Leading_dig);
-	ArichRawD->push_back(Trailing_dig);
+	PushPair(*ArichRawD, echan, time, start_coarse_counter, false);
 
 	realHits.emplace_back(echan, time); //remember this hit so we can add cross-talk to its neighbours
 
    } //end loop over simulated hits
  
    // ============================ IN-PEAK NOISE ============================
-   // Add the noise that survives the analysis selection cut (fSigTimeLo..fSigTimeHi,
-   // e.g. -290..-260 ns). Two contributions:
-   //   (a) dark counts  - data-driven, per-pixel rate from the dark map, time-flat.
-   //   (b) cross-talk   - induced on neighbours of real in-peak hits, coincident.
    // Gated by IncludeNoise so the digitizer can be run "clean" for studies.
+   //   (a) cross-talk         - induced on neighbours of real hits, coincident with them.
+   //   (b) data-driven residual (ResidualMapFile) - everything else data has and the MC lacks,
+   //       including the data's in-time noise (there is no separate dark-count model).
    if(fIncludeNoise){
 
-     // (a) DARK COUNTS ------------------------------------------------------
-     // For each channel, the map gives the expected number of dark hits inside the
-     // signal window; draw the actual count from Poisson and spread each hit flat
-     // across [fSigTimeLo, fSigTimeHi]. For a noise hit MakeDigit reconstructs the
-     // lead time as ~ -t*5 ns, so t = -t_reco/5 places it at the wanted time.
-     for(auto& ch : fChannelDarkExp){
-       const cmap::EChannel& nch = ch.first;
-       if(find(used_echan.begin(), used_echan.end(), nch) != used_echan.end())continue;
-       if(isDead(nch)) continue;
-       int ndark = rand_gen->Poisson(ch.second);
-       for(int d = 0; d < ndark; ++d){
-         double  t = rand_gen->Gaus(1.5,0.5);
-         PushPair(*ArichRawD, nch,t, start_coarse_counter, true);
-	 realHits.emplace_back(nch,t); 
-       nhits_noise++;
-       }
-     }
-
-     // (b) CROSS-TALK -------------------------------------------------------
+     // (a) CROSS-TALK -------------------------------------------------------
      // A real hit can induce a hit on a neighbouring anode of the SAME mPMT
      // (FillNeighborMap already restricts neighbours to identical HiLo). The paper 
 	 // [https://arxiv.org/pdf/1506.04302] value for these MAPMTs is ~7% total into 
 	 // the neighbours, so fXTalkProb is the total probability and we split it evenly
 	 // over the neighbours. Treated as correlated (not Poisson). The induced hit is 
-	 // placed coincident with its  parent (t = time - fTriggerDelay -> reconstructed time = parent's peak time).
+	 // placed coincident with its parent: MakeDigit applies the same trigger delay to
+	 // noise and physics hits, so t = parent's t (do NOT subtract fTriggerDelayNs again,
+	 // that puts the hit one delay early, at ~-545 ns, outside the signal window).
 	   
      for(const auto& rh : realHits){
        auto nb = channel_neighbor.find(rh.first);
        if(nb == channel_neighbor.end() || nb->second.empty()) continue;
        double prob = fXTalkProb; 
        for(const cmap::EChannel& nch : nb->second){
+	 if(find(used_echan.begin(), used_echan.end(), nch) != used_echan.end())continue;
          if(isDead(nch))continue;
          if(rand_gen->Uniform(0,1) >= prob) continue;
-         double t = rh.second - fTriggerDelayNs/5.;
+         double t = rh.second; 
+	 //std::cout << "time noise xtalk " << t << std::endl;
          PushPair(*ArichRawD, nch, t, start_coarse_counter, true);
 	nhits_noise++;
        }
      }
+
+     // (b) DATA-DRIVEN RESIDUAL --------------------------------------------
+     // Per channel, independent chances from the floor, the crossing-relative profile and the window
+     // spot (shared per-event gamma factor); at most one hit per channel. Crossing-related hits are
+     // coincident with the crossing, floor hits are spread like dark counts. Not fed to cross-talk:
+     // the map is the measured data-MC excess, which already contains it.
+     if(!fRes.empty()){
+       const double g = spotOn ? DrawGamma(fSpotGammaK) : 0.;
+       for(const auto& rc : fRes){
+         const cmap::EChannel& nch = rc.echan;
+         if(find(used_echan.begin(), used_echan.end(), nch) != used_echan.end())continue;
+         if(isDead(nch))continue;
+         bool fire = false; double t = 0.;
+         if(crossed){
+           const double D = std::hypot(rc.x - crossX, rc.y - crossY);
+           if(spotOn && rc.spotAmp > 0.){
+             const double sv  = std::min(rc.spotAmp*HistAt(fSpotDist, D), 0.95);
+             const double lam = fSpotGammaK*(std::pow(1. - sv, -1./fSpotGammaK) - 1.);
+             if(rand_gen->Uniform(0,1) < 1. - std::exp(-lam*g)){ fire = true; t = crossTime; }
+           }
+           if(!fire && !(spotOn && rc.spotAmp > 0.)){   // spot channels: spot model only
+             const double px = HistAt(crossGap ? (fXrelGap ? fXrelGap : fXrelOther)
+                                               : (rc.hilo == crossHiLo ? fXrelSame : fXrelOther), D);
+             if(px > 0. && rand_gen->Uniform(0,1) < px){ fire = true; t = crossTime; }
+           }
+         }
+         // floor: beam-correlated diffuse light + hot channels (data events with no particle in the ARICH
+         // have ~no in-time hits), so only in events with simulated ARICH activity
+         if(!fire && (crossed || nhits_sim > 0) && rc.floor > 0. && rand_gen->Uniform(0,1) < rc.floor){ fire = true; t = rand_gen->Gaus(1.5,0.5); }
+         if(!fire) continue;
+         used_echan.push_back(nch);
+         PushPair(*ArichRawD, nch, t, start_coarse_counter, true);
+         nhits_noise++;
+       }
+     }
    }
-	
- 	 HitPixels.clear();
-        HitTime.clear();
-	
+
     evt.put(std::move(ArichRawD),"ARICH");
    
     if(fFillTree){fTest->Fill(); wls.clear();wls_qe.clear();}

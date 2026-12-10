@@ -48,6 +48,10 @@
 #include "TorchML/NeuralNet.h"
 // ARICHRECO
 #include "ARICHRecoUtils/ArichUtils.h"
+#include "ARICHReco/service/NoiseRemoverService.h"
+#include <cmath>
+#include <map>
+#include <memory>
 
 
 namespace emph {  
@@ -101,6 +105,7 @@ namespace emph {
     double fAbsZPMTPlane;
  
     bool fUseLL;
+    int  fNeventsLL;
     bool fUseML;
 
     TRandom3* rand_gen;
@@ -121,6 +126,16 @@ namespace emph {
     TH2D event_hist, pdf_pion, pdf_kaon, pdf_prot;
     float mom;   
     int nhits;
+
+    // ringNN hit cleaning (NoiseRemoverService): each hit's weight in event_hist becomes its
+    // P(ring); the LL then counts a pixel as w*hit + (1-w)*no-hit (w = min(content, 1)).
+    // P = 1 when UseRingNN is off, so the default behaviour is unchanged. The ML PID
+    // keeps the unweighted counts it was trained on.
+    void ApplyRingNN(const std::vector<std::pair<int,int>>& digs, const rb::Track* trk);
+    bool   fUseRingNN;
+    double fRingNNMinP;      // P below this -> 0 (hit removed); 0 = pure weighting
+    double nnSumP;           // sum of P over the cluster (-1 when not run)
+    double nnR;              // ringNN's own radius (-999 when not run)
 	
   };
 
@@ -134,10 +149,9 @@ namespace emph {
     fFillTree   = bool(pset.get<bool>("FillTree"));
     fTrackLabel	= std::string(pset.get<std::string>("LabelTracks"));
     fModelPath = std::string(pset.get<std::string>("ModelPath"));
-    fdxArich = double(pset.get<double>("ArichXshift",0));
-    fdyArich = double(pset.get<double>("ArichYshift",0));
     fUseLL =  bool(pset.get<bool>("UseLL"));
     fUseML = bool(pset.get<bool>("UseML"));
+    fNeventsLL = int(pset.get<int>("NEventsLL"));
 
       //ARICH RECO UTILS STUFF
       PDfile  =  std::string(pset.get< std::string >("PD_file"));
@@ -145,6 +159,10 @@ namespace emph {
       PDwin = double(pset.get<double>("Trigger_window"));
       PDfillfactor = double(pset.get<double>("PD_FillFactor"));
       fEvtNum = 0;
+
+      fUseRingNN  = pset.get<bool>("UseRingNN", false);
+      fRingNNMinP = pset.get<double>("RingNNMinP", 0.0);
+      if (fUseRingNN) art::ServiceHandle<emph::NoiseRemoverService>();   // fail at construction if not configured
 
      fSource_path = getenv("CETPKG_SOURCE");
 
@@ -172,6 +190,8 @@ namespace emph {
      fARICHTree->Branch("event_id", &fEvtNum);
      fARICHTree->Branch("nhits", &nhits);
      fARICHTree->Branch("crossing_track_location",&crossing_track_loc);
+     fARICHTree->Branch("nnSumP", &nnSumP);
+     fARICHTree->Branch("nnR", &nnR);
      }
 
     ArichUtils = new arichreco::ARICH_UTILS();
@@ -188,10 +208,17 @@ void  emph::ARICHReco::beginRun(art::Run &run){
  
  TString PDfile_path = fSource_path + PDfile;
 
+ fdxArich = geo->Geo()->GetAerogelUS()->Pos()[0];
+ fdyArich = geo->Geo()->GetAerogelUS()->Pos()[1];
+
  up_n = geo->Geo()->GetAerogelUS()->RefractiveIdx();
  down_n = geo->Geo()->GetAerogelDS()->RefractiveIdx();
  up_thick = geo->Geo()->GetAerogelUS()->Thickness()*2/10; //reads half of the gdml value, then cm 
  down_thick = geo->Geo()->GetAerogelDS()->Thickness()*2/10; //reads half of the gdml value, then cm
+ 
+ std::cout << Form("SHIFTS dx: %f, dy: %f",fdxArich, fdyArich) <<std::endl;
+ std::cout << Form("UPS aero: %f, DWS areo: %f",up_thick,down_thick) <<std::endl;
+ 
 
  down_pos = up_thick; //they are touching
  up_pos = 0; //this is the beginning of the frame
@@ -200,8 +227,9 @@ void  emph::ARICHReco::beginRun(art::Run &run){
  fAbsZPMTPlane = geo->Geo()->GetmPMTPlanePos()[2];
  
  PDzpos = (fAbsZPMTPlane - fAbsZAero1)/10.; //in  cm
+ std::cout << Form("mPMT posZ %f",PDzpos) << std::endl; 
 
- ArichUtils->SetUpDet(PDdarkrate, PDwin, PDfillfactor, PDzpos, PDfile_path);
+ ArichUtils->SetUpDet(PDdarkrate, PDwin, PDfillfactor, PDzpos, PDfile_path,fNeventsLL);
  ArichUtils->SetUpArich(up_n,down_n,up_pos,up_thick,down_pos,down_thick);
 
 }
@@ -213,11 +241,11 @@ at::Tensor emph::ARICHReco::TH2DToTensor(TH2D* hist){
     int ny = hist->GetNbinsY();
 	   
     at::Tensor tensor = at::empty({ny, nx}, at::kFloat);
+    auto acc = tensor.accessor<float, 2>();
 
     for (int iy = 1; iy <= ny; ++iy) {
        for (int ix = 1; ix <= nx; ++ix) {
-        double val = hist->GetBinContent(ix, iy);
-        tensor.index_put_({iy-1, ix-1}, val);
+        acc[iy-1][ix-1] = hist->GetBinContent(ix, iy);
         }
      }
     tensor = tensor.unsqueeze(0).unsqueeze(0);
@@ -241,7 +269,7 @@ void ARICHReco::produce(art::Event& evt)
     ARICH->push_back(arich_id);  
     }
 
- 
+
     if( (int)arich_clusters->size() != 0 && (int)TracksH->size() !=0){
     
       fEvtNum = evt.event();
@@ -250,21 +278,22 @@ void ARICHReco::produce(art::Event& evt)
 
 	//std::cout << "Beam P " << TracksH->at(0).P()[2] <<std::endl;
 
-        rb::Track track = TracksH->at(1); //beam track is [0], only interested in "second" track
+        const rb::Track& track = TracksH->at(1); //beam track is [0], only interested in "second" track
 
-//	std::cout << "Track segments found " << track.NTrackSegments() << std::endl;
-	rb::TrackSegment last_seg = *track.GetTrackSegment(1); //there are 2 segments	
-
-        double posx = last_seg.vtx.X();
-        double posy = last_seg.vtx.Y(); 
-        double posz = last_seg.vtx.Z(); 
-
-        double px = last_seg.mom.X();
-        double py = last_seg.mom.Y();
-        double pz = last_seg.mom.Z();
+//	rb::TrackSegment last_seg = *track.GetTrackSegment(1); //there are 2 segments	
 
 
-        mom = sqrt(last_seg.mom.Mag2()); //sqrt(pow(px,2) + pow(py,2) + pow(pz,2)); //* rand_gen->Uniform(1-0.03,1+0.03);
+        double posx = track.posARICH.X();
+        double posy = track.posARICH.Y(); 
+        double posz = track.posARICH.Z(); 
+
+        double px = track.momARICH.X();
+        double py = track.momARICH.Y();
+        double pz = track.momARICH.Z();
+
+	//std::cout << Form("pos(%f,%f,%f) mom (%f, %f ,%f)", posx, posy,posz, px, py, pz) << std::endl; 
+
+        mom = sqrt(pow(px,2) + pow(py,2) + pow(pz,2)); //* rand_gen->Uniform(1-0.03,1+0.03);
 
 	int max_cluster=-1;
         int max_size = 0;
@@ -281,30 +310,43 @@ void ARICHReco::produce(art::Event& evt)
           mf::LogWarning("ARICHReco") << "Track 1 has zero momentum. Skipping.";
         }
 
-	std::vector<std::pair<int,int>> digs = arich_clusters->at(max_cluster).Digits(); //cluster where the physics is 
-        event_hist = *ArichUtils->DigsToHist(digs);
+	std::vector<std::pair<int,int>> digs = arich_clusters->at(max_cluster).Digits(); //cluster where the physics is
+        TH2D* digs_hist = ArichUtils->DigsToHist(digs);
+        event_hist = *digs_hist;
+        delete digs_hist;
+        // ringNN: reweight the hits by P(ring) before the LL (no-op unless UseRingNN);
+        // the ML PID keeps an unweighted copy
+        std::unique_ptr<TH2D> counts_hist;
+        nnSumP = -1.; nnR = -999.;
+        if (fUseRingNN) {
+          counts_hist.reset((TH2D*)event_hist.Clone("arich_counts_hist"));
+          counts_hist->SetDirectory(nullptr);
+          const bool trkOK = std::isfinite(pz) && pz != 0.;
+          ApplyRingNN(digs, trkOK ? &track : nullptr);
+        }
 
        rb::ArichID arich_id;
        arich_id.trackID = 1;
        arich_id.nhit = digs.size();
 
-      if(fUseLL){	
-        float finalx = posx + (fAbsZAero1 - posz) * px/pz + fdxArich;
-        float finaly = posy + (fAbsZAero1 - posz) * py/pz + fdyArich;
+      if(fUseLL){
+        float finalx = posx + (fAbsZAero1 - posz) * px/pz - fdxArich;
+        float finaly = posy + (fAbsZAero1 - posz) * py/pz - fdyArich;
 
-	float track_crossing_x = posx + (fAbsZPMTPlane - posz) * px/pz + fdxArich;
-  	float track_crossing_y = posy + (fAbsZPMTPlane - posz) * py/pz + fdyArich;	
+	float track_crossing_x = posx + (fAbsZPMTPlane - posz) * px/pz - fdxArich;
+  	float track_crossing_y = posy + (fAbsZPMTPlane - posz) * py/pz - fdyArich;
 	crossing_track_loc.push_back(track_crossing_x);  crossing_track_loc.push_back(track_crossing_y);
 
 	TVector3 dir_(px/mom,py/mom,pz/mom);
         TVector3 pos_(finalx/10,finaly/10,0.);  //in cm
-	 
-	std::vector<std::pair<int,int>> digs = arich_clusters->at(max_cluster).Digits(); //cluster where the physics is 
-	event_hist = *ArichUtils->DigsToHist(digs);
-	LLscores = ArichUtils->identifyParticle(&event_hist, mom, pos_, dir_);
+
+	std::vector<TH2D> pdfs = ArichUtils->GetPDF(mom, pos_, dir_);
+	LLscores.clear();
+	for(auto& pdf : pdfs){
+	  LLscores.push_back(ArichUtils->computeLogLikelihood(&event_hist, &pdf));
+	}
 
 	if(fFillTree){
-	  std::vector<TH2D> pdfs = ArichUtils->GetPDF(mom, pos_, dir_);
 	  pdf_pion = pdfs[0];
 	  pdf_kaon = pdfs[1];
 	  pdf_prot = pdfs[2];
@@ -314,7 +356,8 @@ void ARICHReco::produce(art::Event& evt)
 	}
 
 	if(fUseML){
- 	  at::Tensor tensor_event = TH2DToTensor(&event_hist);
+	  TH2D* ml_hist = counts_hist ? counts_hist.get() : &event_hist;   // trained on hit counts
+ 	  at::Tensor tensor_event = TH2DToTensor(ml_hist);
  	  at::Tensor tensor_mom = at::full({1,1}, mom, at::kFloat);
  	  std::vector<at::Tensor> inputs = {tensor_event, tensor_mom};
 	  at::Tensor pred = Model->predict(inputs); 
@@ -332,13 +375,38 @@ void ARICHReco::produce(art::Event& evt)
 	 
 	if(fFillTree){
 	  fARICHTree->Fill();
-	  crossing_track_loc.clear();
 	}
-  	
-	} // end if clusters     	 
+	crossing_track_loc.clear();
+
+	} // end if clusters
 	MLscores.clear(); LLscores.clear();
 	evt.put(std::move(ARICH));	   
   } // end produce 
+
+  //......................................................................
+  // Same rule as MakeRing::ApplyRingNN: every hit's weight in event_hist becomes its P(ring);
+  // hits the network did not see (unmapped / beyond MaxHits) keep P = 1. A pixel with several
+  // digits gets the sum of their P (its count when all P = 1).
+  void emph::ARICHReco::ApplyRingNN(const std::vector<std::pair<int,int>>& digs, const rb::Track* trk)
+  {
+    art::ServiceHandle<emph::NoiseRemoverService> nn;
+    const emph::NoiseRemoverResult r = nn->ClassifyDig(digs, trk);
+    nnSumP = 0.;
+    nnR = r.valid ? r.R : -999.;
+    std::map<int, double> delta;   // bin -> sum of (P - 1)
+    size_t j = 0;
+    for (const auto& d : digs) {
+      if (j >= r.digits.size() || d != r.digits[j]) continue;   // not seen: P = 1
+      double P = r.pring[j];
+      const double x = r.x[j], y = r.y[j];
+      ++j;
+      nnSumP += P;
+      if (P < fRingNNMinP) P = 0.;
+      delta[event_hist.FindBin(x, y)] += P - 1.;
+    }
+    for (const auto& kv : delta)
+      event_hist.SetBinContent(kv.first, std::max(0., event_hist.GetBinContent(kv.first) + kv.second));
+  }
 
 } // namespace emph
 

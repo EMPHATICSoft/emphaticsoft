@@ -28,7 +28,9 @@
   <version ClassVersion="11" checksum="3811607721"/>
  </class>
 
- <class name="caf::SRARing" ClassVersion="12" >
+ <class name="caf::SRARing" ClassVersion="14" >
+  <version ClassVersion="14" checksum="1463348661"/>
+  <version ClassVersion="13" checksum="3399315032"/>
   <version ClassVersion="12" checksum="1943023945"/>
   <version ClassVersion="11" checksum="2945504493"/>
   <version ClassVersion="10" checksum="4087695020"/>
@@ -128,13 +130,15 @@
  </class>
  <class name="std::vector<caf::SRTrajectory>" />
 
- <class name="caf::SRParticle" ClassVersion="11" >
+ <class name="caf::SRParticle" ClassVersion="12" >
+  <version ClassVersion="12" checksum="938414643"/>
   <version ClassVersion="11" checksum="2907376710"/>
   <version ClassVersion="10" checksum="791125708"/>
  </class>
  <class name="std::vector<caf::SRParticle>" />
 
- <class name="caf::SRTrueParticle" ClassVersion="11" >
+ <class name="caf::SRTrueParticle" ClassVersion="12" >
+  <version ClassVersion="12" checksum="2356354182"/>
   <version ClassVersion="11" checksum="1974990857"/>
   <version ClassVersion="10" checksum="1"/>
  </class>

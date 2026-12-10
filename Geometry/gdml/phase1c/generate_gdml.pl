@@ -262,7 +262,9 @@ print DEF <<EOF;
 	<quantity name="arich_width" value="365.0" unit="mm"/>
 	<quantity name="arich_height" value="365.0" unit="mm"/>
 
-	<position name="arich_pos" x="-11" y="6" z="arich_shift+0.5*arich_thick" unit="mm" />
+	<!-- x: -5 -> -12.5 (2026-12-07): track-vs-ring x offset +7.5 mm measured on r2408 after the
+	     ARICH channel-map pair-swap fix (single peak, sd ~2 mm); y unchanged (offset 0 +- 2 mm) -->
+	<position name="arich_pos" x="-12.5" y="8" z="arich_shift+0.5*arich_thick" unit="mm" />
 	<quantity name="aerogel_thick0" value="18.9" unit="mm"/>
 	<quantity name="aerogel_thick1" value="20.4" unit="mm"/>
 	<quantity name="aerogel_size" value="93.0" unit="mm"/>
@@ -275,7 +277,30 @@ print DEF <<EOF;
 	<quantity name="mPMT_size" value="49.3" unit="mm"/>
 	<quantity name="mPMT_gap" value="5.4" unit="mm"/>
 	<quantity name="manode_size" value="6.0" unit="mm"/>
-	<quantity name="mPMT_shift" value="103.0" unit="mm"/>
+	<quantity name="mPMT_shift" value="110.35" unit="mm"/>
+	<!-- Hamamatsu R12700 entrance window: borosilicate, one plate per tube, directly
+	     in front of its 8x8 anodes. A charged particle crossing it radiates Cherenkov
+	     light at ~48.5 deg, above the 41.5 deg glass/vacuum critical angle, so the
+	     light is trapped by TIR and spread over the whole tube; the photocathode on
+	     the back face absorbs part of it at each bounce (ARICHHitAction,
+	     PhotocathodeTIRAbsorption). Data (2026-12): ~10-15 in-time hits confined
+	     to the crossed tube at 3.65-120 GeV, including below-threshold protons.
+	     Thickness 1.5 mm (confirmed). -->
+	<quantity name="mPMTwin_thick" value="1.5" unit="mm"/>
+	<!-- metal side wall the R12700 window is sealed to (Kovar-like); sits in the
+	     5.4 mm inter-tube gap and reflects the TIR-trapped window light at the edge -->
+	<quantity name="mPMTwinFrame_thick" value="0.5" unit="mm"/>
+EOF
+
+	for($i = 0; $i < $n_mPMT1d; ++$i){
+		for($j = 0; $j < $n_mPMT1d; ++$j){
+print DEF <<EOF;
+	<position name="mPMTwin@{[ $i ]}_@{[ $j ]}_pos" x="(@{[ -($n_mPMT1d-1)/2 ]}+@{[ $j ]})*(mPMT_size+mPMT_gap)" y="(@{[ -($n_mPMT1d-1)/2 ]}+@{[ $i ]})*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+EOF
+		}
+	}
+
+print DEF <<EOF;
 
 EOF
 
@@ -819,6 +844,20 @@ EOF
 	 <!-- BELOW IS FOR ARICH -->
 
 	 <box name="arich_box" x="arich_width" y="arich_height" z="arich_thick" />
+	 <box name="mPMTwin_box" x="mPMT_size" y="mPMT_size" z="mPMTwin_thick" />
+	 <box name="mPMTwinFrame_outer" x="mPMT_size+2*mPMTwinFrame_thick" y="mPMT_size+2*mPMTwinFrame_thick" z="mPMTwin_thick" />
+	 <subtraction name="mPMTwinFrame_box">
+	   <first ref="mPMTwinFrame_outer"/>
+	   <second ref="mPMTwin_box"/>
+	 </subtraction>
+	 <!-- ground dielectric_metal with no SPECULARLOBE/SPIKE/BACKSCATTER constants = Lambertian
+	      reflection: scatters TIR-trapped window light into the escape cone near the edge.
+	      (polished was tested 2026-12-07: it only removes light, edge got darker; polished R0.95 +
+	      TIR 0.02 raised the whole tube 2x too high. The data "edge rise" is a fixed hot spot in the
+	      centre MaPMT, not a frame effect, so ground R0.55 is kept as the better tune) -->
+	 <opticalsurface name="R12700Frame_surf" model="unified" finish="ground" type="dielectric_metal" value="1.0">
+	   <property name="REFLECTIVITY" ref="R12700Frame_REFLECTIVITY"/>
+	 </opticalsurface>
 
 EOF
 		for($i = 0; $i< $n_aerogel; ++$i){
@@ -1032,6 +1071,15 @@ EOF
 		print MOD <<EOF;
 
   <!-- BELOW IS FOR ARICH -->
+
+  <volume name="mPMTwin_vol">
+	 <materialref ref="R12700_Window"/>
+	 <solidref ref="mPMTwin_box"/>
+  </volume>
+  <volume name="mPMTwinFrame_vol">
+	 <materialref ref="IronShell"/>
+	 <solidref ref="mPMTwinFrame_box"/>
+  </volume>
 
 EOF
 		for($i = 0; $i< $n_aerogel; ++$i){
@@ -1350,6 +1398,22 @@ EOF
 		}
 
 		print DET <<EOF;
+	<!-- R12700 entrance windows (see mPMTwin_thick) -->
+EOF
+		foreach $part ("mPMTwin", "mPMTwinFrame"){
+			for($i = 0; $i < $n_mPMT1d; ++$i){
+				for($j = 0; $j < $n_mPMT1d; ++$j){
+					print DET <<EOF;
+	 <physvol name="@{[ $part ]}_phys@{[ $i ]}_@{[ $j ]}">
+	 	<volumeref ref="@{[ $part ]}_vol"/>
+	 	<positionref ref="mPMTwin@{[ $i ]}_@{[ $j ]}_pos"/>
+	</physvol>
+EOF
+				}
+			}
+		}
+
+		print DET <<EOF;
 
 	  <physvol name="PMTplate_phys">
 		 <volumeref ref="PMTplate_vol"/>
@@ -1357,6 +1421,10 @@ EOF
 	 </physvol>
 
   </volume>
+
+  <skinsurface name="R12700Frame_skin" surfaceproperty="R12700Frame_surf">
+	 <volumeref ref="mPMTwinFrame_vol"/>
+  </skinsurface>
 
   <!-- ABOVE IS FOR ARICH -->
 

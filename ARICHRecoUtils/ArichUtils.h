@@ -26,12 +26,13 @@ namespace arichreco{
 
 	ARICH_UTILS();
 	//ARICH_UTILS(std::string fParamsFile);
-	void SetUpDet(double PDdarkrate, double PDwin, double PDfillfactor, double PDzpos,TString PDfile);
+	void SetUpDet(double PDdarkrate, double PDwin, double PDfillfactor, double PDzpos,TString PDfile, int Nevents);
 	void SetUpArich(double up_n, double down_n, double up_pos, double down_pos, double up_thick, double down_thick);
 	~ARICH_UTILS();
 
 	double computeLogLikelihood(TH2D* event, TH2D* distribution);
 	double EchanToBin(std::pair<int,int> dig); 
+	bool EchanToXY(const std::pair<int,int>& dig, double& x, double& y);
 
 	std::vector<double> recoCherenkov(TH2Poly* eventHist, int nDetected, std::vector<TVector3> pos0s, std::vector<TVector3> dir0s);	
 	
@@ -47,6 +48,7 @@ namespace arichreco{
 	double calcBeta(int particlei, double mom);
 	double calcP(double mass, double beta);
 	
+	void SetNoiseMap(const TString& file, const TString& hist, double meanOccupancy, double floor = 1e-4);
 	std::map<std::string, double> GetMap() const {return Particle_LogLike;};
 	TString GetFile() const{return PDfile;};
 
@@ -64,13 +66,16 @@ namespace arichreco{
 	double down_n;
 	double down_pos;
 	double down_thick;
-	
+
+	int fNevents; 	
 	std::vector<double>  fLogLike;
-	arichreco::Detector *Detector;	
-        arichreco::Arich    *Arich;	
+	arichreco::Detector *Detector = nullptr;   // set by SetUpDet/SetUpArich only; the dtor deletes both
+        arichreco::Arich    *Arich = nullptr;
 	arichreco::particleInfoStruct hypothesis;
 	
 	std::map<std::string, double> Particle_LogLike;
+	TH2D   fNoiseMap;
+    	bool   fHaveNoiseMap = false;
     };
 
 } //end arichreco

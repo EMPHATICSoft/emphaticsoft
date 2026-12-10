@@ -73,6 +73,10 @@ namespace emph {
     fManyParticles          = pset.get< bool   >("ManyParticles");
 
     fMinTrajPtDist          = pset.get< double >("MinTrajPtDist",0.); 
+    // Named rather than hard-coded z-ranges: geometry moves, and a silent
+    // mismatch here looks like a physics effect downstream.
+    fArichVolumes           = pset.get< std::vector<std::string> >("ArichVolumes",
+                                {"aerogel0_phys","aerogel1_phys"});
   }
 
   //-------------------------------------------------------------
@@ -235,12 +239,14 @@ namespace emph {
 	const TLorentzVector& positionHolder = TLorentzVector(trackPos[0], trackPos[1], trackPos[2], track->GetGlobalTime());
 	
 	fParticle->AddTrajectoryPoint(positionHolder, momentumHolder);
- 
-      	fParticleNav->Add(fParticle);
-      	//std::cerr << "Added fParticle! trackID: " << fParticle->TrackId() << ", PDG: " << fParticle->PdgCode() << ", process: " << fParticle->Process()
-	//		<< ", parentID: " << fParticle->Mother() << ", Mass: " << fParticle->Mass()
-	//		<< " Momentum: (" << fParticle->Px() << ", " << fParticle->Py() << ", " << fParticle->Pz() << ")" << std::endl;
-      	
+
+        G4VPhysicalVolume* postvolume = track->GetVolume(); 
+	fParticle->SetVolume(postvolume->GetName());
+
+     	fParticleNav->Add(fParticle);
+//      	std::cout << "Added fParticle! trackID: " << fParticle->TrackId() << ", PDG: " << fParticle->PdgCode() << ", process: " << fParticle->Process() << " volume " << postvolume->GetName()
+ //	<< ", parentID: " << fParticle->Mother() << ", Mass: " << fParticle->Mass()
+//			<< " Momentum: (" << fParticle->Px() << ", " << fParticle->Py() << ", " << fParticle->Pz() << ")" << std::endl;
   }	
 
 	
@@ -476,8 +482,20 @@ namespace emph {
     // exception: In PreTrackingAction, the correct time information
     // is not available.  So add the correct vertex information here.
 
-    //    std::cerr << "Stepping into trajectry point " << fParticle->NumberTrajectoryPoints()+1 << std::endl;
+   if (!fArichVolumes.empty() && step->GetTrack()) {
+      const int arTid = step->GetTrack()->GetTrackID() + fTrackIDOffset;
+      if (fArichCrossings.find(arTid) == fArichCrossings.end()) {
+        const G4StepPoint* arPre = step->GetPreStepPoint();
+        const G4VPhysicalVolume* arPV = arPre ? arPre->GetPhysicalVolume() : nullptr;
+        if (arPV &&
+            std::find(fArichVolumes.begin(), fArichVolumes.end(),
+                      std::string(arPV->GetName())) != fArichVolumes.end()) {
+          fArichCrossings.insert(arTid);
+        }
+      }
+    }
 
+    //    std::cerr << "Stepping into trajectry point " << fParticle->NumberTrajectoryPoints()+1 << std::endl;
     if ( fParticle->NumberTrajectoryPoints() == 0 ){
       // Get the pre-step information from the G4Step.
       const G4StepPoint* preStepPoint = step->GetPreStepPoint();
@@ -541,6 +559,8 @@ namespace emph {
     //    int highestID = 0;
     for(sim::ParticleNavigator::iterator itr = fParticleNav->begin(); itr != fParticleNav->end(); ++itr){
       plist.push_back(*((*itr).second));
+      if (fArichCrossings.count(plist.back().TrackId()))plist.back().SetCrossedArich(true);
+
       //      if((*itr).first > highestID) highestID = (*itr).first;
     }
 

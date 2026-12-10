@@ -41,6 +41,8 @@ namespace caf {
     , fWeight(s_uninitialized)
     , fGvtx()
     , frescatter(s_uninitialized)
+    , fvolume()
+    , fcrossedArich(false)
   {
   }
 
@@ -64,6 +66,8 @@ namespace caf {
     , fWeight(0.)
     , fGvtx()
     , frescatter(s_uninitialized)
+    , fvolume()
+    , fcrossedArich(false)
   {
     // If the user has supplied a mass, use it.  Otherwise, get the
     // particle mass from the PDG table.
@@ -94,6 +98,8 @@ namespace caf {
     , fWeight(p.Weight())
     , fGvtx(p.GetGvtx())
     , frescatter(p.Rescatter())
+    , fvolume(p.GetVolume())
+    , fcrossedArich(p.CrossedArich())
   {
     for(int i=0; i<p.NumberDaughters(); i++)
       fdaughters.insert(p.Daughter(i)+offset);
@@ -165,6 +171,8 @@ namespace caf {
 	   << ", Mother ID=" << particle.Mother()
 	   << ", Process="   << particle.Process()
 	   << ", Status="    << particle.StatusCode()
+	   << ", Volume="    << particle.GetVolume()
+	   << ", crossedARICH=" << particle.CrossedArich()
 	   << "\nthere are " << particle.NumberTrajectoryPoints() << " trajectory points";
 
     if(particle.NumberTrajectoryPoints() > 0 )

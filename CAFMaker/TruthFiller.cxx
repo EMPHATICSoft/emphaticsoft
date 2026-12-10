@@ -36,13 +36,14 @@ namespace caf
 	      beam.ftrajectory.clear(); 
 	      beam.AddTrajectoryPoint(tempPos, tempMom);
       }
-      
+	 //std::cout << "\n \n TRUTH \n \n" << std::endl;
+ 	//std::cout << beam << std::endl;
       std::vector <caf::SRTrueParticle> daughters;
       stdrec.truth = caf::SRTruth();
-            
+         //std::cout << "\n DAUGHTERS \n " << std::endl;    
       for (int i = 0; i < particles[0].NumberDaughters(); ++i){// record every daughter of the beam particle
       	int daughter_trackid = particles[0].Daughter(i);
-	
+ 
       	for (size_t j = 0; j < particles.size(); ++j){
       	  int idHolder = particles[j].TrackId();
 	  
@@ -55,12 +56,16 @@ namespace caf
 	          dummy2.ftrajectory.clear();
 	          dummy2.AddTrajectoryPoint(tempPos, tempMom);
 	        }
+	//	std::cout << dummy2 << std::endl;
 	        daughters.push_back(dummy2);
 	      }
 	    }// potential to extend this to include more generations
     }  
     stdrec.truth.beam = beam;// record the beam particle into the CAF
     stdrec.truth.beam.daughters = daughters;// record the vector of daughter particles into the CAF
+  
+ // if(daughters.size() >0) std::cout << "First daughter " << daughters[0] << std::endl;
+  //else std::cout << "No daughters "<< std::endl;
   }
  
   auto truehitv = evt.getHandle<std::vector<sim::SSDHit> >(fLabel);
@@ -146,6 +151,7 @@ namespace caf
     srTrueTargetHit.process = targethit.Process();
     srTrueTargetHit.trackID = targethit.TrackID();
 
+ //   std::cout << "Target hit " << truehitId << ", track id " << targethit.TrackID() << " pid " << targethit.PId() << ", process " << targethit.Process() <<  std::endl;
   } // end for truehitId
 
   stdrec.truth.trueTargetHits.fillSizes();

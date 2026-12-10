@@ -14,7 +14,8 @@
  <class name="std::pair<size_t, unsigned char>"                                   />
  <class name="std::vector< std::pair<size_t, unsigned char> >"                    />
 
- <class name="simb::MCParticle"    ClassVersion="15"                               >
+ <class name="simb::MCParticle"    ClassVersion="16"                               >
+  <version ClassVersion="16" checksum="2329010109"/>
   <version ClassVersion="15" checksum="3004880"/>
   <version ClassVersion="14" checksum="2089123691"/>
   <version ClassVersion="13" checksum="3004880"/>

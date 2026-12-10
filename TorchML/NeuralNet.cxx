@@ -22,16 +22,33 @@ namespace tml {
   NeuralNet::~NeuralNet(){ delete pimpl;}
 
   void NeuralNet::loadModel(const std::string& path) {
+    try{
     pimpl->module = torch::jit::load(path);
     pimpl->module.to(pimpl->device);
+   }
+   catch(...) {std::cout << "Failed to load model " << path << std::endl;}
   }
 
   at::Tensor NeuralNet::predict(std::vector<at::Tensor> inputs) {
-    torch::Tensor input1 = torch::Tensor(inputs[0]).to(pimpl->device);
-    torch::Tensor input2 = torch::Tensor(inputs[1]).to(pimpl->device);
-    //   mf::LogError("input 1 shape ") <<"shape1  " <<  input1.sizes() << " dtype " << input1.dtype() << std::endl;
-    //   mf::LogError("input 2 shape ") <<"shape2  " <<  input2.sizes() << " dtype " << input2.dtype() << std::endl;
-    return at::Tensor(pimpl->module.forward({input1,input2}).toTensor());
+    std::vector<torch::jit::IValue> in;
+    for (auto& t : inputs) in.push_back(t.to(pimpl->device));
+    return at::Tensor(pimpl->module.forward(in).toTensor());
   }
+
+  std::vector<at::Tensor> NeuralNet::multipredict(std::vector<at::Tensor> inputs) {
+  torch::NoGradGuard no_grad;
+  std::vector<torch::jit::IValue> in(inputs.begin(), inputs.end());
+  const torch::jit::IValue out = pimpl->module.forward(in);   // keep the output alive
+  std::vector<at::Tensor> res;
+  if (out.isTuple()) {
+    const auto tup = out.toTuple();                             // named: owns the tuple
+    for (const auto& e : tup->elements()) res.push_back(e.toTensor());
+  }
+  else {
+    res.push_back(out.toTensor());
+  }
+  return res;
+}
+   
 
 } // end namespace tml

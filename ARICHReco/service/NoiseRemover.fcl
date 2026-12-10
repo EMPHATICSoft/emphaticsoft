@@ -1,0 +1,23 @@
+BEGIN_PROLOG
+
+# ringNN service. Files are found as given, then on FW_SEARCH_PATH, then under $CETPKG_SOURCE.
+#   services.RingNNService: @local::standard_ringnn
+standard_ringnn:
+{
+  ModelFile:   "TorchML/ring_clf.pt"                 # the TorchScript trace (NOT *_ckpt.pt), exported with torch <= 2.1
+  DarkMapFile: "Digitization/arich_residual_map.root" # must be the map the model was trained with (ckpt meta "residual_map")
+  DarkMapHist: "floor"
+  MaxHits:     128     # training cap; extra hits are dropped and counted in RingNNResult::nOverflow
+  MinWsum:     2.0     # RingNNResult::valid needs wsum above this
+  TrackShiftX: 0.      # mm, added to the track crossing
+  TrackShiftY: 0.
+}
+
+sim_ringnn:  @local::standard_ringnn
+data_ringnn: @local::standard_ringnn
+
+# data reconstructed with the old arich_pos (x = -5) needs the crossing moved +7.5 mm in x
+data_ringnn_oldgeo: @local::standard_ringnn
+data_ringnn_oldgeo.TrackShiftX: 7.5
+
+END_PROLOG

@@ -25,6 +25,7 @@
 #include "Geometry/service/GeometryService.h"
 #include "Geant4/G4Step.hh"
 #include "Geant4/G4VPhysicalVolume.hh"
+#include "Geant4/G4OpBoundaryProcess.hh"
 
 //ART includes
 #include "art/Framework/Services/Registry/ServiceHandle.h"
@@ -57,6 +58,9 @@ namespace emph {
     void PreTrackingAction(const G4Track*);
     void PostTrackingAction(const G4Track*);
     void SteppingAction(const G4Step* step);
+    /// optical photon reaching an mPMT anode: decide detection (see .cxx)
+    void PhotocathodeStep(const G4Step* step);
+    G4OpBoundaryProcessStatus BoundaryStatus(const G4Track* trk);
 
     //  Returns the current hit being saved in the list of
     //  hits.  
@@ -72,13 +76,19 @@ namespace emph {
     std::vector<sim::ARICHHit>  fARICHHits;                 ///< The information for LeadGlass hits.
 
     art::ServiceHandle<emph::geo::GeometryService> fGeo; // We will use the G4Geometry.. instead.. 
-    
+
+    double fPCAbsTIR;                  ///< P(photocathode absorbs a photon at a TIR bounce on the window back face)
+    double fZPlane;                    ///< global z [mm] of the photodetector plane (anode front face); set at the first event
+    G4OpBoundaryProcess* fBoundary;    ///< looked up once, for the boundary status
+    int ngamma_gen_aero0;
+    int ngamma_gen_aero1;
+
     //
     // Convenient way to get information for within event debugging.. 
     //
     G4RunManager *fRunManager; // Can we access the Physical volumes and navigate the geometry.. 
     
-    std::ofstream fFOutStudy1;
+    std::ofstream fARICHfile; 
     //
     // Internal stepping function, for geantinos, vs ASCII tracking, vs high statistics geantinos. 
     //

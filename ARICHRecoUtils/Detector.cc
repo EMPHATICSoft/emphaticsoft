@@ -9,6 +9,11 @@
 #include <iostream>
 #include "ARICHRecoUtils/Detector.h"
 
+static const double kARICHBins[27] =
+    {-78, -72.7, -66.7, -60.7, -54.7, -48.7, -42.7, -36.7, -30.45, -24.25,
+     -18, -12, -6, 0, 6, 12, 18, 24.25, 30.45, 36.7, 42.7, 48.7, 54.7,
+     60.7, 66.7, 72.7, 78};
+
 namespace arichreco{
 
 
@@ -37,7 +42,7 @@ namespace arichreco{
         TH2D* Detector::makeDetectorHist(char* name, char* title){
           //std::cout << "HERE" << std::endl;
           //TH2Poly *htemp = (TH2Poly*)hDet->Clone();
-          TH2D* htemp = new TH2D("","",26,-75.7,75.7,26,-75.7,75.7);
+  	  TH2D* htemp = new TH2D("","",26,kARICHBins,26,kARICHBins);
 	  htemp->SetName(name);
           htemp->SetTitle(title);
           return htemp;

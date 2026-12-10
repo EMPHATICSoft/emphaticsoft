@@ -5,6 +5,7 @@
 //////////////////////////////////////////////////////////////////////////
 
 #include <stdio.h>
+#include <algorithm>
 #include <string>
 #include <ostream> 
 #include <iostream>
@@ -27,7 +28,10 @@ const std::vector<double> ARICHBins = {-78, -72.7, -66.7, -60.7, -54.7, -48.7, -
 namespace arichreco
 {
 
-   ARICH_UTILS::ARICH_UTILS() {
+   // Detector/Arich are only created by SetUpDet/SetUpArich, but the destructor deletes
+   // both: they must start null, or a utils object that never ran SetUp* (MakeRing,
+   // GetDataML, services) crashes in ~ARICH_UTILS at end of job.
+   ARICH_UTILS::ARICH_UTILS() : Detector(nullptr), Arich(nullptr) {
     }
 //=======================================================//
    ARICH_UTILS::~ARICH_UTILS() { 
@@ -35,7 +39,8 @@ namespace arichreco
     delete Arich;
     }
 //=======================================================//
-   void ARICH_UTILS::SetUpDet(double PDdarkrate, double PDwin, double PDfillfactor, double PDzpos, TString file) { 
+   void ARICH_UTILS::SetUpDet(double PDdarkrate, double PDwin, double PDfillfactor, double PDzpos, TString file, int Nevents) { 
+	fNevents = Nevents;
 	PDfile = file;
 	Detector = new arichreco::Detector(true, PDdarkrate, PDwin, PDfillfactor, PDzpos, PDfile);
    }
@@ -43,6 +48,25 @@ namespace arichreco
    void ARICH_UTILS::SetUpArich(double up_n, double down_n, double up_pos, double down_pos, double up_thick, double down_thick) {
 	Arich = new arichreco::Arich(Detector, up_n, down_n, up_pos, down_pos, up_thick, down_thick);
    }
+//=======================================================//
+
+void ARICH_UTILS::SetNoiseMap(const TString& file, const TString& hist,
+                                double meanOccupancy, double floor)
+  {
+    fHaveNoiseMap = false;
+    if (file.IsNull() || meanOccupancy <= 0.) return;   // disabled -> scalar darkrate
+    TFile f(file);
+    TH2D* h = (TH2D*)f.Get(hist);
+    if (!h) return; 
+    fNoiseMap = *h;
+    fNoiseMap.SetDirectory(nullptr);
+    // floor first: a zero bin gives log(1-exp(0)) = -inf on any hit there
+    for (int i = 0; i <= fNoiseMap.GetNcells(); ++i)
+    if (fNoiseMap.GetBinContent(i) < floor) fNoiseMap.SetBinContent(i, floor);
+	double mean = fNoiseMap.Integral() / fNoiseMap.GetNbinsX() / fNoiseMap.GetNbinsY();
+	 if (mean > 0.) fNoiseMap.Scale(meanOccupancy / mean);
+	 fHaveNoiseMap = true;
+  }
 
 //=======================================================//
    TH2D* ARICH_UTILS::DigsToHist(std::vector<std::pair<int, int>> cluster) {
@@ -65,8 +89,8 @@ namespace arichreco
 		int pmtcol = dch - pmtrow * 8;
 		int pxlxbin = pxlxbin0 - pmtcol;
 		int pxlybin = pxlybin0 + pmtrow;
-		int pxlx = fARICHNHitsPxl->GetXaxis()->GetBinCenter(pxlxbin+1);
-		int pxly = fARICHNHitsPxl->GetYaxis()->GetBinCenter(pxlybin+1);
+		double pxlx = fARICHNHitsPxl->GetXaxis()->GetBinCenter(pxlxbin+1);
+		double pxly = fARICHNHitsPxl->GetYaxis()->GetBinCenter(pxlybin+1);
 		fARICHNHitsPxl->Fill(pxlx, pxly);
 	}
 	return fARICHNHitsPxl;
@@ -99,6 +123,38 @@ double ARICH_UTILS::EchanToBin(std::pair<int,int> dig){
    return bin; 
 
 } 
+//=======================================================//
+bool ARICH_UTILS::EchanToXY(const std::pair<int,int>& dig, double& x, double& y)
+{
+static const std::vector<double> kCentre = [](){
+    std::vector<double> c(ARICHBins.size() - 1);
+    for (size_t i = 0; i + 1 < ARICHBins.size(); ++i)
+      c[i] = 0.5 * (ARICHBins[i] + ARICHBins[i+1]);
+    return c;
+  }();
+  const int nbin = (int)kCentre.size();
+
+  art::ServiceHandle<emph::cmap::ChannelMapService> cmap;
+  emph::cmap::EChannel echan(emph::cmap::TRB3, dig.first, dig.second);
+  emph::cmap::DChannel dchan = cmap->DetChan(echan);
+
+  const int pmt = dchan.HiLo();
+  const int dch = dchan.Channel();
+  if (pmt < 0 || pmt > 8 || dch < 0 || dch > 63) return false;
+
+  const int pxlxbin0 = 25 - pmt * 9 + (pmt / 3) * 27;
+  const int pxlybin0 = (pmt / 3) * 9;
+  const int pmtrow   = dch / 8;
+  const int pmtcol   = dch - pmtrow * 8;
+  const int pxlxbin  = pxlxbin0 - pmtcol;
+  const int pxlybin  = pxlybin0 + pmtrow;
+
+  if (pxlxbin < 0 || pxlxbin >= nbin || pxlybin < 0 || pxlybin >= nbin) return false;
+
+  x = kCentre[pxlxbin];
+  y = kCentre[pxlybin];
+  return true;
+}
 
 //=======================================================//
  TGraph2D* ARICH_UTILS::DigsToHist(std::vector<std::pair<int,int>> cluster, std::vector<float> cluster_times){
@@ -136,20 +192,24 @@ double ARICH_UTILS::EchanToBin(std::pair<int,int> dig){
      double darkrate = Detector->getDarkRate() * Detector->getWin();
      int nBins = event->GetNcells();
      int test = distribution->GetNcells();
-		double logLikelihood = 0.;
-		if (nBins != test) {
-			std::cerr << "ERROR: Bin Mismatch" << std::endl;
-			throw "Bin Mismatch Error";
-		}
+     double logLikelihood = 0.;
+     if (nBins != test) {
+	std::cerr << "ERROR: Bin Mismatch" << std::endl;
+	throw "Bin Mismatch Error";
+     }
 		
-		for (int i = 1; i <= nBins; i++) {
-			double lambda = distribution->GetBinContent(i) + darkrate;
-			bool pixelHit = event->GetBinContent(i) > 0;
-			if (pixelHit) logLikelihood += log(1 - exp(-lambda));
-			else logLikelihood += log(exp(-lambda));
-		}
-		return -2 * logLikelihood;
+     for (int i = 1; i <= nBins; i++) {
+	double lambda = distribution->GetBinContent(i);
+	if (!fHaveNoiseMap) lambda += darkrate;  // legacy path
+	if (lambda <= 0.) lambda = 1e-9;  
+	// w = hit weight of the pixel, clipped to [0, 1]: a pixel is counted as w * hit +
+	// (1 - w) * no-hit. Plain hit counts give w = 0 or 1, i.e. exactly the binary LL;
+	// ringNN-weighted pixels (P in [0, 1]) contribute in proportion to P.
+	const double w = std::min(1., std::max(0., event->GetBinContent(i)));
+	logLikelihood += w * log(1 - exp(-lambda)) + (1. - w) * (-lambda);
 	}
+    return -2 * logLikelihood;
+}
 //=======================================================//
 double ARICH_UTILS::calcBeta(int particlei, double mom) {
 	double M = MASSES[particlei];
@@ -177,7 +237,7 @@ std::vector<double> ARICH_UTILS::IdentifyMultiParticle(TH2D* hist, int np, std::
 			hypothesis.beta =  calcBeta(p, mom[i]);
 			hypothesis.name = PNAMES[p];
 			
-			calculatedPdf = Arich->calculatePdf(hypothesis, Form("pdf_%i_%i", i, p));
+			calculatedPdf = Arich->calculatePdf(hypothesis, Form("pdf_%i_%i", i, p),fNevents);
 			particleiCalculatedPdfs.push_back(calculatedPdf);
 		}
 		calculatedPdfs.push_back(particleiCalculatedPdfs);
@@ -227,7 +287,7 @@ std::vector<double> ARICH_UTILS::identifyParticle(TH2D* eventHist, float particl
 			char* particleName = (char*) PNAMES[particleId];
 			double betaGuess = calcBeta(particleId, particleMom);
 			hypothesis.beta = betaGuess;
-			TH2D calculatedPdf = Arich->calculatePdf(hypothesis, particleName);
+			TH2D calculatedPdf = Arich->calculatePdf(hypothesis, particleName, fNevents);
 			double logLikelihood = computeLogLikelihood(eventHist, &calculatedPdf);
 			loglikes.push_back(logLikelihood);
 		}
@@ -249,7 +309,12 @@ std::vector<double> ARICH_UTILS::identifyParticle(TH2D* eventHist, float particl
 				hypothesis.beta =  calcBeta(p, mom[i]);
 				hypothesis.name = PNAMES[p];
 
-				TH2D calculatedPdf = Arich->calculatePdf(hypothesis, Form("pdf_%i_%i", i, p));particleiCalculatedPdfs.push_back(calculatedPdf);
+				TH2D calculatedPdf = Arich->calculatePdf(hypothesis, Form("pdf_%i_%i", i, p),fNevents);
+				if (fHaveNoiseMap) {
+				if (calculatedPdf.GetNcells() != fNoiseMap.GetNcells()) throw cet::exception("ARICHReco") << "noise map binning != PDF binning";	
+				      calculatedPdf.Add(&fNoiseMap);
+				}
+				particleiCalculatedPdfs.push_back(calculatedPdf);
 			}
 			calculatedPdfs.push_back(particleiCalculatedPdfs);
 		}
@@ -266,8 +331,12 @@ std::vector<double> ARICH_UTILS::identifyParticle(TH2D* eventHist, float particl
                 hypothesis.beta =  calcBeta(p, mom);
                 hypothesis.name = PNAMES[p];
 
-                TH2D calculatedPdf = Arich->calculatePdf(hypothesis, Form("pdf_%i_%i", 0, p));
-                        
+                TH2D calculatedPdf = Arich->calculatePdf(hypothesis, Form("pdf_%i_%i", 0, p),fNevents);
+                if (fHaveNoiseMap) {
+                if (calculatedPdf.GetNcells() != fNoiseMap.GetNcells()) throw cet::exception("ARICHReco") << "noise map binning != PDF binning";
+                calculatedPdf.Add(&fNoiseMap);
+                }    
+                    
                 calculatedPdfs.push_back(calculatedPdf);
                 }
                 return calculatedPdfs;

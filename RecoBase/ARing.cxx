@@ -9,6 +9,16 @@
 #include <iostream>
 #include <cassert>
 
+//FAILURE MODES
+// -99: default inizialization
+//  0:  NOT FAILURE
+//  1:	NO CLUSTERS
+//  2:  NO MAX CLUSTER
+//  3:  NOT ENOUGH HITS (<3)
+//
+//
+
+
 namespace rb {
   
   //----------------------------------------------------------------------
@@ -18,6 +28,7 @@ namespace rb {
      for (int i=0; i<3; ++i) _center[i] = -9999.;
     _radius = -1.;
     _nhits = 0;
+    failure_mode = -99.; 
   }
   
   //------------------------------------------------------------

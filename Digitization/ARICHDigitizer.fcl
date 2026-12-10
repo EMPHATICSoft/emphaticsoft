@@ -4,12 +4,14 @@ standard_arichdigitizer:
 {    
   module_type: 	  ARICHDigitizer
   G4Label:	  "geantgen"
-  IncludeNoise:   true # bool to evaluate the dark hits
+  IncludeNoise:   true # cross-talk + data-driven residual map injection
   FillTree:    	  true
-  DarkMapFile:    "arich_noise_map_absolute_xy.root"
+  LeadJitterNs:   4.0    #leading-edge jitter sigma [ns]
+  ToTMeanNs:      30.3   #data r2408 in-time ToT mean [ns]
+  ToTSigmaNs:     3.26   #data r2408 in-time ToT sigma [ns]
+  HitDropout:     0.26   #random photo-hit removal; 0.55 was tuned on the wrongly-mapped data
   XTalkProb: 	  0.07  #value from https://arxiv.org/pdf/1506.04302
-  SigTimeLo:	 -290   #values from data phase1c
-  SigTimeHi: 	 -260   #values from data phase1c
+  ResidualMapFile: "arich_residual_map.root" #data-MC residual (floor + crossing profile + centre-MaPMT spot, r2408); "" = off
 }
 
 END_PROLOG

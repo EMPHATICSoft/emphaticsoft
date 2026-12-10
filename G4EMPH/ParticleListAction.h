@@ -18,6 +18,8 @@
 #include "art/Framework/Services/Registry/ServiceHandle.h"
 
 #include <map>
+#include <string>
+#include <vector>
 
 // Forward declarations.
 class G4Event;
@@ -84,6 +86,11 @@ namespace emph {
     static int              fTrackIDOffset;         ///< offset added to track ids when running over
 
     G4double    fMinTrajPtDist;
+    /// Physical-volume names of the ARICH radiators. A particle's first step
+    /// inside any of these flags it as having CROSSED the ARICH (fvolume, by
+    /// contrast, only records where it was created). fcl: ArichVolumes.
+    std::vector<std::string> fArichVolumes;
+    std::set<int> fArichCrossings;
   };
 
 } // namespace g4n

@@ -1,6 +1,7 @@
 
 cet_build_plugin(ARICHReco art::module
   LIBRARIES REG
+    NoiseRemoverService_service
     RawData
     StandardRecord
     RecoBase
@@ -47,6 +48,7 @@ cet_build_plugin(MakeArichCluster art::module
 
 cet_build_plugin( MakeRing art::module
   LIBRARIES REG
+    NoiseRemoverService_service
     RawData
     StandardRecord
     RecoBase
@@ -95,3 +97,5 @@ cet_build_plugin(ArichAnalizer art::module
 install_source()
 install_fhicl()
 install_headers()
+
+add_subdirectory(service)
