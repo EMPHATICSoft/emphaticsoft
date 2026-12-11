@@ -7,6 +7,7 @@ standard_maketracksegments:
   ClusterLabel:      "clust"
   G4Label:           "geantgen"
   MaxClust:          45
+  CutLineSegsOnMaxClust: false      # Also skip line segments (not just track segments) for events with >= MaxClust clusters
 }
 
 END_PROLOG

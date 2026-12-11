@@ -105,6 +105,7 @@ namespace emph {
     std::string fClusterLabel;
     std::string fG4Label;
     size_t fMaxClust;
+    bool fCutLineSegs; // Also skip line segments for events with >= fMaxClust clusters
 
     // reco info for lines
     std::vector<rb::SpacePoint> sp1;
@@ -119,7 +120,8 @@ namespace emph {
     fCheckClusters     (pset.get< bool >("CheckClusters")), 
     fClusterLabel      (pset.get< std::string >("ClusterLabel")),
     fG4Label           (pset.get< std::string >("G4Label")),
-    fMaxClust          (pset.get< size_t >("MaxClust"))
+    fMaxClust          (pset.get< size_t >("MaxClust")),
+    fCutLineSegs       (pset.get< bool >("CutLineSegsOnMaxClust", false))
     {
       this->produces< std::vector<rb::LineSegment> >();
       this->produces< std::vector<rb::SpacePoint> >();
@@ -205,7 +207,7 @@ namespace emph {
       try {
         evt.getByLabel(fClusterLabel, clustH);
         evts++;
-        if (!clustH->empty()) {
+        if (!clustH->empty() && (!fCutLineSegs || clustH->size() < fMaxClust)) {
           hasclusters++;
           rb::LineSegment lineseg_tmp = rb::LineSegment();
 
