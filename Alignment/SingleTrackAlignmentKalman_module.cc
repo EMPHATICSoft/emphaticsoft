@@ -140,6 +140,7 @@ namespace emph {
 		// Tracks with any |residual| above this (mm) are not written to Mille (broken trajectories); <= 0: no cut
 		double fMaxResidual;
 		bool fUseAllEvents; // true: use every event (default: only event numbers ending in 1, 2 or 3)
+		bool fUseOtherEvents; // true: only the events the default skips (event numbers not ending in 1, 2 or 3)
 		int fNMagNonlinear = 0;
 		int fNResidualCut = 0;
 		// q/p as a 5th local parameter, so pede does not credit the magnet with what a momentum change does
@@ -205,6 +206,7 @@ namespace emph {
 		fMagnetLinearityFloor (pset.get<double>("MagnetLinearityFloor", 2.e-3)),
 		fMaxResidual (pset.get<double>("MaxResidual", 0.)),
 		fUseAllEvents (pset.get<bool>("UseAllEvents", false)),
+		fUseOtherEvents (pset.get<bool>("UseOtherEvents", false)),
 		fLocalQoverP (pset.get<bool>("LocalQoverP", false)),
 		fSingleTrajectory (pset.get<bool>("SingleTrajectory", false)),
 		fQoverPPriorRel (pset.get<double>("QoverPPriorRel", 0.)),
@@ -212,6 +214,8 @@ namespace emph {
 		fQoverPScaleLabel (pset.get<int>("QoverPScaleLabel", 0)),
 		fRK4Step (pset.get<double>("RK4MaxZStep", 2.0))
 		{
+			if (fUseAllEvents && fUseOtherEvents)
+				throw cet::exception("SingleTrackAlignmentKalman") << "UseAllEvents and UseOtherEvents are both true";
 			std::cout << "We got the fUncScaler" << fUncScaler << std::endl;
 			//this->produces< std::vector<rb::Track> >();
 			fKTracker = new kalman::KTracker();
@@ -659,6 +663,7 @@ namespace emph {
 //			useEvent = true;
 //		}
 		useEvent = (digitStr.back() == '1' || digitStr.back() == '2' || digitStr.back() == '3');
+		if (fUseOtherEvents) useEvent = !useEvent;
 		if (fUseAllEvents) useEvent = true;
 
 		if (useEvent){ // Perform Kalman Reconstruction

@@ -21,6 +21,7 @@ standard_singletrackalignmentKalman:
   MagnetLinearityFloor: 2.e-3 # mm/mm, plus this (~4 um of hit movement over a 2 mm shift; hit sigma ~17 um)
   MaxResidual: 0.     # mm; tracks with a larger |residual| are not written to Mille (<= 0: no cut)
   UseAllEvents: false # true: use every event (default: only event numbers ending in 1, 2 or 3)
+  UseOtherEvents: false # true: only the events the default skips (not ending in 1, 2 or 3), e.g. to validate an alignment
   QoverPPriorRel: 0.     # >0: beam-momentum prior on the local q/p, relative width per track (e.g. 0.01); needs LocalQoverP
   BeamMomentum: 0.       # GeV/c (|p|); 0 = from the runs database (RunHistory); the sign comes from each track's fit
   QoverPScaleLabel: 0    # 0 = absolute prior; e.g. 9101 = free momentum scale per beam setting (shear from + vs -)
