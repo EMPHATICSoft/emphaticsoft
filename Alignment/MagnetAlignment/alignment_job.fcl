@@ -1,0 +1,38 @@
+# Reconstruction job for align_ssds_and_magnet.sh: clusters, track segments and SingleTrackAlignmentKalman (SSDs + magnet)
+# writing one Mille record per track. The script appends the values of each pass at the end: the reco magnet roll, and
+# for the low-momentum runs the beam-momentum prior (BeamMomentum, QoverPPriorRel, momentum-scale label 9101).
+# spillinfo is not run: it only queries IFBeam (network), which the alignment does not use.
+#include "prod_reco_caf_job_data.fcl"
+
+# Kalman SSD alignment only: run reco up to track segments and write mille
+# binaries, skipping the CAF output. Used by mp2/step.sh.
+process_name: AlignKalman
+
+services.TFileService.fileName: "%ifb_align_kalman_hist.root"
+# Apply the SSD alignment constants so each iteration builds on the last
+services.AlignService.IsDisabled: false
+
+# Skip events with more than 25 SSD clusters entirely (no line or track segments)
+physics.producers.maketracksegments.MaxClust: 26
+physics.producers.maketracksegments.CutLineSegsOnMaxClust: true
+
+physics.makecaf: [
+                   dataqual, clust,
+                   maketracksegments,
+                   singletrackalignmentKalman
+                 ]
+
+services.GeometryService.GetGDMLFromRunHistory: false
+services.GeometryService.GDMLFile: "geometry.gdml"
+services.RunHistoryService.AlignFilename: "ssd_align.txt"
+physics.producers.singletrackalignmentKalman.MagnetAlign: true
+physics.producers.singletrackalignmentKalman.LocalQoverP: true
+physics.producers.singletrackalignmentKalman.SingleTrajectory: true
+physics.producers.singletrackalignmentKalman.UseAllEvents: true
+physics.producers.singletrackalignmentKalman.MagnetRollAlign: true
+physics.producers.singletrackalignmentKalman.MagnetRecoRoll: -71.31
+physics.producers.singletrackalignmentKalman.MaxResidual: 0
+physics.producers.singletrackalignmentKalman.RK4MaxZStep: 0.5
+physics.producers.singletrackalignmentKalman.Verbosity: 0
+physics.producers.singletrackalignmentKalman.QOverPVerbosity: 0
+physics.producers.singletrackalignmentKalman.MilleName: "m.bin"
