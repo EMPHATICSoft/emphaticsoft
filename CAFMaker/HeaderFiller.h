@@ -20,6 +20,7 @@ namespace caf
     void Fill(art::SubRun&, caf::SRHeader&);
 
     std::string fDQLabel;
+    std::string fSyncQualLabel; ///< RawDataUnpacker's SyncQuality (raw:TimeSync); empty: not read
 
   };
 

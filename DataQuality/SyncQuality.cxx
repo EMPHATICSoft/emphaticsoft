@@ -12,7 +12,8 @@ namespace dq {
 
   BoardSync::BoardSync() :
     fragId(0)
-    , fileOffset(0)
+    , fileOffsetFrom(0)
+    , fileOffsetTo(0)
     , nEvents(0)
     , nMatched(0)
     , nResets(0)
@@ -48,6 +49,11 @@ namespace dq {
   EventSync::EventSync() :
     notSyncedDetectors(0)
     , degradedDetectors(0)
+    , missingDetectors(0)
+    , flags(0)
+    , ssdOffset(kNoSSDOffset)
+    , dtPrevTrigger(kNoTrigger)
+    , dtNextTrigger(kNoTrigger)
   {
   }
 
@@ -88,7 +94,8 @@ namespace dq {
     uint32_t mask = partialDetectors();
     for (const auto& b : boards) {
       if (!b.isUsed) continue;
-      if (b.nUnpinned > 0 || (b.fragId == ssdId && (flags & kSSDTimestampMasked))) mask |= b.detectors;
+      // resets: the gap around each reset (EventSync kCAENResetGap), even when every block was placed
+      if (b.nResets > 0 || b.nUnpinned > 0 || (b.fragId == ssdId && (flags & (kSSDTimestampMasked | kSSDAmbiguous)))) mask |= b.detectors;
     }
     return mask;
   }
@@ -98,8 +105,12 @@ namespace dq {
   std::ostream& operator<< (std::ostream& o, const BoardSync& b)
   {
     o << "board " << b.fragId << " (detectors 0x" << std::hex << b.detectors << std::dec << "): " << b.nMatched << " of " << b.nEvents << " matched";
-    if (b.fileOffset != 0) o << ", data from the " << (b.fileOffset < 0 ? "previous" : "next") << " file";
-    if (b.nResets > 0)     o << ", " << b.nResets << " resets (" << b.nUnpinned << " blocks unpinned)";
+    if (b.fileOffsetFrom != 0) {
+      if (b.fragId == 773) o << ", data from SSD file subrun " << (b.fileOffsetFrom > 0 ? "+" : "") << b.fileOffsetFrom;
+      else o << ", data from the " << (b.fileOffsetFrom < 0 ? "previous" : "next") << " file";
+    }
+    if (b.fileOffsetTo != 0) o << ", data used by the " << (b.fileOffsetTo < 0 ? "previous" : "next") << " subrun";
+    if (b.nResets > 0 || b.nUnpinned > 0) o << ", " << b.nResets << " resets (" << b.nUnpinned << " blocks / stretches unpinned)";
     if (!b.isSeeded)       o << ", not seeded";
     if (!b.isUsed)         o << ", LEFT OUT";
     return o;
@@ -110,7 +121,9 @@ namespace dq {
   std::ostream& operator<< (std::ostream& o, const SyncQuality& s)
   {
     static const char* names[] = {"CAENWrapped", "CAENReset", "TRB3FromNeighbour", "GrandfatherReplaced", "SeedFailed",
-                                  "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked"};
+                                  "CAENResetUnpinned", "TRB3Missing", "BoardDropped", "SSDNotSynced", "SSDTimestampMasked",
+                                  "BoardTimesUnordered", "CentringShift", "SSDFromRun", "LowCoverage", "TRB3ClockShifted", "TRB3ToNeighbour",
+                                  "SSDAmbiguous"};
     o << "Sync status: flags 0x" << std::hex << s.flags << std::dec << " (";
     bool isFirst = true;
     for (size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) {

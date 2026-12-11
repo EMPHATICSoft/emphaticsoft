@@ -18,7 +18,8 @@
   <version ClassVersion="10" checksum="3065678388"/>
  </class>
 
- <class name="caf::SRHeader" ClassVersion="15" >
+ <class name="caf::SRHeader" ClassVersion="16" >
+  <version ClassVersion="16" checksum="3015577295"/>
   <version ClassVersion="15" checksum="958182474"/>
   <version ClassVersion="14" checksum="263303564"/>
   <version ClassVersion="13" checksum="2119411727"/>
@@ -38,7 +39,10 @@
   <version ClassVersion="10" checksum="1710063260"/>
  </class>
 
- <class name="caf::SREventQual" ClassVersion="11" >
+ <class name="caf::SREventQual" ClassVersion="14" >
+  <version ClassVersion="14" checksum="2673512879"/>
+  <version ClassVersion="13" checksum="1664456520"/>
+  <version ClassVersion="12" checksum="228663304"/>
   <version ClassVersion="11" checksum="660893695"/>
   <version ClassVersion="10" checksum="608250607"/>
  </class>
