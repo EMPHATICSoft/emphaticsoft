@@ -1,0 +1,17 @@
+#
+# Static web display export from a raw data art file:
+# reconstruct SSD clusters and LineSegments (maketracksegments) as in prod_reco_caf_job_data.fcl, then write every
+# event for the static viewer (see webDisplay_export.fcl).  spillinfo is not run: it only queries IFBeam (network).
+# Usage: art -c webDisplay_export_from_raw.fcl -n 100 <file>.root
+#
+#include "prod_reco_caf_job_data.fcl"
+
+process_name: webDisplayExport
+
+physics.analyzers.webDisplay: {
+  module_type: WebDisplay
+  exportDir:   "webDisplayExport"
+}
+
+physics.makecaf: [ dataqual, clust, maketracksegments ]
+physics.display: [ webDisplay ]

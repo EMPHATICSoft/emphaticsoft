@@ -12,6 +12,8 @@
 
   <head>
     <title>EMPHATIC Web Display</title>
+    <!-- "live": served by the WebDisplay art module.  "static": files written by WebDisplay with exportDir set (events.json + events/), served by any web server. -->
+    <meta name="evd-mode" content="live">
   </head>
 
   <style>
@@ -185,6 +187,12 @@
         this.geomPassiveMaterial = geomPassiveMaterial;
         this.recoMaterial = recoMaterial;
 
+        //Static mode: walk the list of exported events instead of asking the art job for them
+        this.staticMode = (document.querySelector('meta[name="evd-mode"]').content == "static");
+        this.staticEvents = null; //events.json, loaded on first use
+        this.staticIndex = -1;
+        this.prefix = ""; //Directory of the current event's files in static mode
+
         const eventInfoContainer = document.querySelector("#eventInfo");
         this.dataOrSimText = document.createElement('div');
         eventInfoContainer.appendChild(this.dataOrSimText);
@@ -218,7 +226,7 @@
 
             let whichEntry = 0;
             async function loadNextGeom() {
-              geomLoader.load("/geometry/".concat(objsToLoad[whichEntry].volumeName), (geomObject) => {
+              geomLoader.load("geometry/".concat(objsToLoad[whichEntry].volumeName), (geomObject) => {
                 const geomEntry = objsToLoad[whichEntry];
                 geomObject.traverse((mesh) => {
                   if(geomEntry.isDetector) {
@@ -266,7 +274,7 @@
         pdgToMaterialMap.set(22, new THREE.LineDashedMaterial({ color: 0xcc79a7, linewidth: mcLineWidth, dashSize: 1, gapSize: 2 }));
         const unknownPDGMaterial = new THREE.LineDashedMaterial({ color: 0xffffff, linewidth: mcLineWidth, dashSize: 1, gapSize: 2 });
   
-        return fetch("MC/trajs.json").then(function (response) {
+        return fetch(this.prefix + "MC/trajs.json").then(function (response) {
           return response.json().then(function (listOfTrajs) {
             for(const traj of listOfTrajs) {
               const convertedPoints = [];
@@ -299,7 +307,7 @@
       async loadRecoLineSegs(nextScene) {
         const ssdWidth = 0.3;
         const localRecoMaterial = this.recoMaterial;
-        return fetch("reco/LineSegs.json").then(function (response) {
+        return fetch(this.prefix + "reco/LineSegs.json").then(function (response) {
           return response.json().then(function (listOfLineSegs) {
             for(const seg of listOfLineSegs) {
               const segGeom = new THREE.BoxGeometry(ssdWidth, seg.length, ssdWidth);
@@ -326,10 +334,9 @@
         //Be very careful not to call Scene.clear() until objsToLoad is ready!
         let nextEventObjects = [];
 
-        return fetch("newEvent", { method: "POST", body: JSON.stringify({ run: this.run, subrun: this.subrun, event: this.event }) })
-        .then((response) => {
-          return response.json();
-        })
+        const staticStep = this.staticStepPending || 0;
+        this.staticStepPending = 0;
+        return this.fetchEventInfo(staticStep)
         .then((json) => {
           this.run = json.run;
           this.subrun = json.subrun;
@@ -338,11 +345,12 @@
           //Display basic information below the logo
           this.dataOrSimText.textContent = json.isRealData;
           this.timestampText.textContent = json.timestamp;
+          if(this.staticMode) this.eventNumberText.textContent = "Exported event " + (this.staticIndex + 1) + " of " + this.staticEvents.length;
         }).then(async () => {
           this.loadGeometry(nextEventObjects, async () => {
             await this.loadMCTrajs(nextEventObjects);
             await this.loadRecoLineSegs(nextEventObjects);
-            const assnsMap = await fetch("assnsMap.json").then((response) => { return response.json(); });
+            const assnsMap = await fetch(this.prefix + "assnsMap.json").then((response) => { return response.json(); });
 
             nextScene.clear();
 
@@ -391,6 +399,35 @@
             callback();
           });
         });
+      }
+
+      //Live mode: ask the art job to go to run/subrun/event; it replies with the event it actually loaded.
+      //Static mode: pick an event from events.json.  staticStep = +1 means "next exported event";
+      //otherwise go to run/subrun/event, or the first exported event after it if it was not exported.
+      async fetchEventInfo(staticStep = 0) {
+        if(!this.staticMode) {
+          return fetch("newEvent", { method: "POST", body: JSON.stringify({ run: this.run, subrun: this.subrun, event: this.event }) })
+                 .then((response) => { return response.json(); });
+        }
+
+        if(!this.staticEvents) {
+          this.staticEvents = await fetch("events.json").then((response) => { return response.json(); });
+        }
+        const nEvents = this.staticEvents.length;
+        if(nEvents == 0) throw new Error("events.json lists no events");
+
+        if(staticStep != 0 && this.staticIndex >= 0) {
+          this.staticIndex = (this.staticIndex + staticStep + nEvents) % nEvents;
+        }
+        else {
+          const later = (evt) => { return evt.run > this.run || (evt.run == this.run && (evt.subrun > this.subrun || (evt.subrun == this.subrun && evt.event >= this.event))); };
+          const found = this.staticEvents.findIndex(later);
+          this.staticIndex = (found < 0) ? nEvents - 1 : found;
+        }
+
+        const info = this.staticEvents[this.staticIndex];
+        this.prefix = info.dir + "/";
+        return info;
       }
 
       showReferencePerson(nextScene, callback)
@@ -538,12 +575,21 @@
       //Set up buttons for the user: a Graphical User Interface
       const gui = new GUI();
       gui.add({ async func () {
-                  nextEvent.event += 1;
+                  if(nextEvent.staticMode) nextEvent.staticStepPending = 1;
+                  else nextEvent.event += 1;
                   await nextEvent.requestNewEvent(scene, () => {
                     render();
                   });
                 }
-              }, 'func').name('Next Event'); //Requests information from the backend while the client's application keeps working.  Updates the visible scene only when all requests have received responses.
+              }, 'func').name('Next Event');
+      gui.add({ async func () {
+                  if(nextEvent.staticMode) nextEvent.staticStepPending = -1;
+                  else nextEvent.event = Math.max(0, nextEvent.event - 1);
+                  await nextEvent.requestNewEvent(scene, () => {
+                    render();
+                  });
+                }
+              }, 'func').name('Previous Event'); //Requests information from the backend while the client's application keeps working.  Updates the visible scene only when all requests have received responses.
       gui.add(geomPassiveMaterial, "opacity", 0, 1, 0.1).name("Geometry Opacity").onChange(render);
       gui.add(geomDetMaterial, "opacity", 0, 1, 0.1).name("SSD Opacity").onChange(render);
       gui.add(nextEvent, 'run').listen(); //listen() makes lilgui listen for changes to the property it's displaying.  Doesn't sound very efficient, but gets the job done.

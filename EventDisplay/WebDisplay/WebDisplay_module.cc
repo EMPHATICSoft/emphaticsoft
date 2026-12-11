@@ -71,6 +71,9 @@
 //c++ includes
 #include <sstream>
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 
 namespace evd {
   class WebDisplay;
@@ -95,6 +98,7 @@ public:
     fhicl::Atom<art::InputTag> lineSegAssnsLabel{Name("lineSegAssnsLabel"), Comment("Name of the module that produced UserHighlights for rb::LineSegs."), "maketracksegments"};
     fhicl::Atom<art::InputTag> mcPartAssnsLabel{Name("mcPartAssnsLabel"), Comment("Name of the module that produced UserHighlights for sim::Particles."), "geantgen"};
     fhicl::Sequence<std::string> extraGeometryNodes{Name("extraGeometryNodes"), Comment("Node names of extra geometry objcts to draw from the GDML."), std::vector<std::string>()};
+    fhicl::Atom<std::string> exportDir{Name("exportDir"), Comment("If not empty, write every event to this directory for the static viewer (index.html there) instead of serving a web page.  No port is opened."), ""};
   };
 
   typedef art::EDAnalyzer::Table<Config> Parameters;
@@ -121,7 +125,18 @@ private:
   // Declare member data here.
   Config fConfig;
 
-  web::Connection fBrowserConnection;
+  std::unique_ptr<web::Connection> fBrowserConnection; //Only in live mode (exportDir empty)
+
+  //Static export mode
+  bool fExportGeometryDone = false;
+  nlohmann::json fExportedEvents = nlohmann::json::array();
+  void exportEvent(const art::Event& e);
+  void exportStaticViewer() const;
+
+  //JSON documents shared by the live server and the static export
+  nlohmann::json eventInfo(const art::Event& e) const;
+  std::string writeObjFile(const std::string& volumeName) const;
+  std::string writeAssnsMap(const art::Event& e) const;
 
   //TODO: Refactor these into lambda functions in emph::WebDisplay::analyze()
   std::string writeGeometryList() const;
@@ -134,19 +149,27 @@ private:
 };
 
 evd::WebDisplay::WebDisplay(Parameters const& p)
-  : EDAnalyzer{p}, fConfig(p()), fBrowserConnection(std::to_string(p().portNumber()).c_str())
+  : EDAnalyzer{p}, fConfig(p())
 {
+  if(fConfig.exportDir().empty()) fBrowserConnection = std::make_unique<web::Connection>(std::to_string(p().portNumber()).c_str());
   consumes<std::vector<rb::LineSegment>>(p().lineSegLabel());
   consumes<std::vector<sim::Particle>>(p().mcPartLabel());
 }
 
 //Set up socket for web communication with a browser.  This will block
-//until a browser connects.
+//until a browser connects.  In export mode, prepare the output directory instead.
 void evd::WebDisplay::beginJob()
 {
+  if(!fConfig.exportDir().empty())
+  {
+    std::filesystem::create_directories(std::filesystem::path(fConfig.exportDir()) / "events");
+    exportStaticViewer();
+    return;
+  }
+
   art::ServiceHandle<emph::EvtDisplayNavigatorService> navigator;
 
-  web::App<> evdApp(&fBrowserConnection);
+  web::App<> evdApp(fBrowserConnection.get());
   evdApp.add("/newEvent", web::Request::Method::POST, [&navigator](const std::smatch& matches, const web::Request& request) -> web::Response*
   {
     //Parse message body
@@ -397,7 +420,8 @@ class WebHelper
   public:
     WebHelper(std::function<nlohmann::json(const std::vector<PROD>&)> func, art::InputTag label): fFunc(func), fLabel(label) {}
 
-    web::Response* operator ()(const std::smatch& matches, const web::Request& req, const art::Event& e)
+    //JSON array for this event, with ProductID and key for color-coding.  Empty array if the product is missing.
+    nlohmann::json toJson(const art::Event& e) const
     {
       art::Handle<std::vector<PROD>> handle;
       e.getByLabel(fLabel, handle);
@@ -414,9 +438,14 @@ class WebHelper
           respBody[whichProd]["Ptr"]["key"] = ptr.key();
         }
 
-        return new web::StringResponse(respBody.dump());
+        return respBody;
       }
-      else return new web::StringResponse("[]");
+      else return nlohmann::json::array();
+    }
+
+    web::Response* operator ()(const std::smatch& matches, const web::Request& req, const art::Event& e)
+    {
+      return new web::StringResponse(toJson(e).dump());
     }
 
   private:
@@ -424,27 +453,191 @@ class WebHelper
     art::InputTag fLabel;
 };
 
-void evd::WebDisplay::analyze(art::Event const& e)
+//Converters from data products to the JSON arrays the front end draws
+namespace
 {
-  //This event was requested by some POST request.  So respond with the actual event number loaded first.
+  nlohmann::json trajsToJson(const std::vector<sim::Particle>& simParts)
   {
-    nlohmann::json postResponse;
-    char timeBuffer[128];
-    const long int timestamp = e.time().timeHigh();
-    const struct tm* calendarTime = localtime(&timestamp); //TODO: Is this a UNIX timestamp, or do I need to take the upper 32 bits?  art::Timestamp has a function for that.
-    strftime(timeBuffer, 128, "%c", calendarTime);
+    TDatabasePDG& pdgDB = *TDatabasePDG::Instance();
 
-    postResponse["run"] = e.id().run();
-    postResponse["subrun"] = e.id().subRun();
-    postResponse["event"] = e.id().event();
-    postResponse["timestamp"] = timeBuffer;
-    postResponse["isRealData"] = (e.isRealData()?"Data":"Simulation");
+    nlohmann::json trajList = nlohmann::json::array(); //Makes the event display skip sim::Particles instead of crashing when there is space for sim::Particles in the event but no actual sim::Particles.
+    for(const auto& traj: simParts)
+    {
+      std::string partName = std::to_string(traj.fpdgCode);
+      const auto partData = pdgDB.GetParticle(traj.fpdgCode);
+      if(partData) partName = partData->GetName(); //This should almost always happen
 
-    web::StringResponse newEventResp(postResponse.dump(), "application/json", 201);
-    newEventResp.resolve(fBrowserConnection, fBrowserConnection.fNextEventSocket);
+      nlohmann::json entry;
+      entry["name"] = std::to_string(traj.ftrajectory.Momentum(0).Vect().Mag()/1000.) + "GeV/c " + partName;
+      entry["pdgCode"] = traj.fpdgCode;
+      entry["points"] = nlohmann::json::array();
+      for(size_t whichTrajPoint = 0; whichTrajPoint < traj.ftrajectory.size(); ++whichTrajPoint)
+      {
+        const auto& point = traj.ftrajectory.Position(whichTrajPoint);
+        entry["points"].push_back({point.X()/10., point.Y()/10., point.Z()/10.});
+      }
+
+      trajList.push_back(entry);
+    }
+
+    return trajList;
   }
 
-  web::App<const art::Event&> evdApp(&fBrowserConnection);
+  nlohmann::json lineSegsToJson(const std::vector<rb::LineSegment>& segs)
+  {
+    nlohmann::json result = nlohmann::json::array(); //Makes the event display skip LineSegments instead of crashing when there is space for LineSegments in the event but no actual LineSegments.
+
+    for(const auto& seg: segs)
+    {
+      nlohmann::json entry;
+      auto x0 = seg.X0();
+      auto x1 = seg.X1();
+      const auto diff = x1 - x0;
+      const double length = sqrt(diff.Mag2())/10.; //Convert mm to cm for graphics reasons
+      const auto center = (x0 + x1)*0.5*0.1; //Convert mm to cm for graphics reasons
+      const double phi = diff.Phi();
+
+      entry["center"] = {center.X(), center.Y(), center.Z()};
+      entry["length"] = length;
+      entry["phi"] = phi;
+
+      result.push_back(entry);
+    }
+
+    return result;
+  }
+
+  void writeTextFile(const std::filesystem::path& path, const std::string& content)
+  {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path);
+    if(!out) throw cet::exception("WebDisplayExport") << "Cannot write " << path;
+    out << content;
+  }
+
+  //Source directory of the front end, as used by web::FileResponse
+  std::filesystem::path frontEndDir()
+  {
+    const char* src = getenv("CETPKG_SOURCE");
+    if(src == nullptr) return std::filesystem::path();
+    return std::filesystem::path(src) / "EventDisplay" / "WebDisplay";
+  }
+}
+
+nlohmann::json evd::WebDisplay::eventInfo(const art::Event& e) const
+{
+  nlohmann::json info;
+  char timeBuffer[128];
+  const long int timestamp = e.time().timeHigh();
+  const struct tm* calendarTime = localtime(&timestamp); //TODO: Is this a UNIX timestamp, or do I need to take the upper 32 bits?  art::Timestamp has a function for that.
+  strftime(timeBuffer, 128, "%c", calendarTime);
+
+  info["run"] = e.id().run();
+  info["subrun"] = e.id().subRun();
+  info["event"] = e.id().event();
+  info["timestamp"] = timeBuffer;
+  info["isRealData"] = (e.isRealData()?"Data":"Simulation");
+  return info;
+}
+
+std::string evd::WebDisplay::writeObjFile(const std::string& volumeName) const
+{
+  std::stringstream geomObjFile;
+  const TGeoShape* shape = getShape(volumeName);
+  TGeoToObjFile(*shape, geomObjFile, 10.);
+  return geomObjFile.str();
+}
+
+//TODO: Convert writeUserColors to use nlohmann::json.
+//      Can I also make it automatic when a new WebHelper is add()ed?
+std::string evd::WebDisplay::writeAssnsMap(const art::Event& e) const
+{
+  std::stringstream assnsMap;
+  assnsMap << "{\n";
+  writeUserColors<sim::Particle>(assnsMap, e, fConfig.mcPartAssnsLabel());
+  writeUserColors<rb::LineSegment>(assnsMap, e, fConfig.lineSegAssnsLabel());
+  assnsMap << "}\n";
+  return assnsMap.str();
+}
+
+//Copy the front end into exportDir as index.html, switched to static mode
+void evd::WebDisplay::exportStaticViewer() const
+{
+  const std::filesystem::path out(fConfig.exportDir());
+  const auto src = frontEndDir();
+  std::ifstream html(src / "webDisplay_v2.html");
+  if(!html)
+  {
+    mf::LogWarning("WebDisplayExport") << "Cannot read " << (src / "webDisplay_v2.html") << " (CETPKG_SOURCE not set?).  Copy webDisplay_v2.html to " << (out / "index.html") << " by hand and change evd-mode from live to static.";
+    return;
+  }
+  std::stringstream page;
+  page << html.rdbuf();
+  std::string text = page.str();
+  const std::string liveTag = "<meta name=\"evd-mode\" content=\"live\">";
+  const auto where = text.find(liveTag);
+  if(where == std::string::npos) throw cet::exception("WebDisplayExport") << "webDisplay_v2.html has no " << liveTag;
+  text.replace(where, liveTag.size(), "<meta name=\"evd-mode\" content=\"static\">");
+  writeTextFile(out / "index.html", text);
+
+  std::error_code ec;
+  std::filesystem::copy_file(src / "EMPHATICLogo.png", out / "EMPHATICLogo.png", std::filesystem::copy_options::overwrite_existing, ec);
+}
+
+//Write one event: events/<run>_<subrun>_<event>/{info.json, MC/trajs.json, reco/LineSegs.json, assnsMap.json}.
+//Geometry is written once, at the first event, because it needs the Geometry service to be configured.
+//events.json, the list the static viewer walks, is rewritten after every event so a partial export is usable.
+void evd::WebDisplay::exportEvent(const art::Event& e)
+{
+  const std::filesystem::path out(fConfig.exportDir());
+
+  if(!fExportGeometryDone)
+  {
+    const std::string geomList = writeGeometryList();
+    writeTextFile(out / "geometry" / "index.json", geomList);
+    for(const auto& entry: nlohmann::json::parse(geomList))
+    {
+      const std::string objName = entry["volumeName"];
+      const std::string volumeName = objName.substr(0, objName.size() - 4); //strip ".obj"
+      writeTextFile(out / "geometry" / objName, writeObjFile(volumeName));
+    }
+    fExportGeometryDone = true;
+  }
+
+  nlohmann::json info = eventInfo(e);
+  const std::string dirName = std::to_string(e.id().run()) + "_" + std::to_string(e.id().subRun()) + "_" + std::to_string(e.id().event());
+  const auto evtDir = out / "events" / dirName;
+  info["dir"] = "events/" + dirName;
+
+  const auto lineSegs = WebHelper<rb::LineSegment>(lineSegsToJson, fConfig.lineSegLabel()).toJson(e);
+  const auto trajs = WebHelper<sim::Particle>(trajsToJson, fConfig.mcPartLabel()).toJson(e);
+  info["nLineSegs"] = lineSegs.size();
+  info["nMCParticles"] = trajs.size();
+
+  writeTextFile(evtDir / "info.json", info.dump());
+  writeTextFile(evtDir / "reco" / "LineSegs.json", lineSegs.dump());
+  writeTextFile(evtDir / "MC" / "trajs.json", trajs.dump());
+  writeTextFile(evtDir / "assnsMap.json", writeAssnsMap(e));
+
+  fExportedEvents.push_back(info);
+  writeTextFile(out / "events.json", fExportedEvents.dump(1));
+}
+
+void evd::WebDisplay::analyze(art::Event const& e)
+{
+  if(!fConfig.exportDir().empty())
+  {
+    exportEvent(e);
+    return;
+  }
+
+  //This event was requested by some POST request.  So respond with the actual event number loaded first.
+  {
+    web::StringResponse newEventResp(eventInfo(e).dump(), "application/json", 201);
+    newEventResp.resolve(*fBrowserConnection, fBrowserConnection->fNextEventSocket);
+  }
+
+  web::App<const art::Event&> evdApp(fBrowserConnection.get());
   art::ServiceHandle<emph::EvtDisplayNavigatorService> navigator;
 
   evdApp.add("/newEvent", web::Request::Method::POST, [&navigator](const std::smatch& matches, const web::Request& request, const art::Event& e) -> web::Response*
@@ -489,77 +682,18 @@ void evd::WebDisplay::analyze(art::Event const& e)
 
   evdApp.add("/geometry/(.*)\\.obj", web::Request::Method::GET, [this](const std::smatch& matches, const web::Request& req, const art::Event& e)
   {
-    std::stringstream geomObjFile;
     assert(matches.size() == 2);
-    const TGeoShape* shape = this->getShape(matches[1]);
-    TGeoToObjFile(*shape, geomObjFile, 10.);
-    return new web::StringResponse(geomObjFile.str(), "text/plain", 200);
+    return new web::StringResponse(this->writeObjFile(matches[1]), "text/plain", 200);
   });
 
   //Simulation
-  evdApp.add("/MC/trajs.json", web::Request::Method::GET, WebHelper<sim::Particle>([](const std::vector<sim::Particle>& simParts)
-  {
-    TDatabasePDG& pdgDB = *TDatabasePDG::Instance();
-  
-    nlohmann::json trajList = nlohmann::json::array(); //Makes the event display skip sim::Particles instead of crashing when there is space for sim::Particles in the event but no actual sim::Particles.
-    for(const auto& traj: simParts)
-    {
-      std::string partName = std::to_string(traj.fpdgCode);
-      const auto partData = pdgDB.GetParticle(traj.fpdgCode);
-      if(partData) partName = partData->GetName(); //This should almost always happen
+  evdApp.add("/MC/trajs.json", web::Request::Method::GET, WebHelper<sim::Particle>(trajsToJson, fConfig.mcPartLabel()));
 
-      nlohmann::json entry;
-      entry["name"] = std::to_string(traj.ftrajectory.Momentum(0).Vect().Mag()/1000.) + "GeV/c " + partName;
-      entry["pdgCode"] = traj.fpdgCode;
-      entry["points"] = nlohmann::json::array();
-      for(size_t whichTrajPoint = 0; whichTrajPoint < traj.ftrajectory.size(); ++whichTrajPoint)
-      {
-        const auto& point = traj.ftrajectory.Position(whichTrajPoint);
-        entry["points"].push_back({point.X()/10., point.Y()/10., point.Z()/10.});
-      }
-
-      trajList.push_back(entry);
-    }
-
-    return trajList;
-  }, fConfig.mcPartLabel()));
-  
   //Reconstruction
-  evdApp.add("/reco/LineSegs.json", web::Request::Method::GET, WebHelper<rb::LineSegment>([](const std::vector<rb::LineSegment>& segs)
-  {
-    nlohmann::json result = nlohmann::json::array(); //Makes the event display skip LineSegments instead of crashing when there is space for LineSegments in the event but no actual LineSegments.
+  evdApp.add("/reco/LineSegs.json", web::Request::Method::GET, WebHelper<rb::LineSegment>(lineSegsToJson, fConfig.lineSegLabel()));
 
-    for(const auto& seg: segs)
-    {
-      nlohmann::json entry;
-      auto x0 = seg.X0();
-      auto x1 = seg.X1();
-      const auto diff = x1 - x0;
-      const double length = sqrt(diff.Mag2())/10.; //Convert mm to cm for graphics reasons
-      const double ssdWidth = 0.1;
-      const auto center = (x0 + x1)*0.5*0.1; //Convert mm to cm for graphics reasons
-      const double phi = diff.Phi();
-
-      entry["center"] = {center.X(), center.Y(), center.Z()};
-      entry["length"] = length;
-      entry["phi"] = phi;
-
-      result.push_back(entry);
-    }
-
-    return result;
-  }, fConfig.lineSegLabel()));
-
-  //TODO: Convert writeUserColors to use nlohmann::json.
-  //      Can I also make it automatic when a new WebHelper is add()ed?
   evdApp.add("/assnsMap.json", web::Request::Method::GET, [this](const std::smatch& match, const web::Request& req, const art::Event& e){
-    std::stringstream assnsMap;
-    assnsMap << "{\n";
-    writeUserColors<sim::Particle>(assnsMap, e, this->fConfig.mcPartAssnsLabel());
-    writeUserColors<rb::LineSegment>(assnsMap, e, this->fConfig.lineSegAssnsLabel());
-    assnsMap << "}\n";
-
-    return new web::StringResponse(assnsMap.str());
+    return new web::StringResponse(this->writeAssnsMap(e));
   });
 
   evdApp.run(e);
@@ -567,6 +701,11 @@ void evd::WebDisplay::analyze(art::Event const& e)
 
 void evd::WebDisplay::endJob()
 {
+  if(!fConfig.exportDir().empty())
+  {
+    mf::LogInfo("WebDisplayExport") << "Exported " << fExportedEvents.size() << " events to " << fConfig.exportDir()
+                                    << ".  View: cd " << fConfig.exportDir() << " && python3 -m http.server 8000, then open localhost:8000 in a browser.";
+  }
 }
 
 DEFINE_ART_MODULE(evd::WebDisplay)

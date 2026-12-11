@@ -1,0 +1,33 @@
+#
+# Write events for the static web display instead of serving them.
+# Output: exportDir/index.html (viewer), events.json, events/<run>_<subrun>_<event>/, geometry/.
+# View:   cd <exportDir> && python3 -m http.server 8000, then open localhost:8000 in a browser.
+# Usage:  art -c webDisplay_export.fcl -n 100 <file with SSD LineSegments>.root
+#         Change the output directory with
+#           physics.analyzers.webDisplay.exportDir: "/some/dir"  (in a wrapper fcl or with --fcl-override)
+#
+
+#include "Services.fcl"
+
+process_name : webDisplayExport
+
+source : {
+  module_type : RootInput
+  maxEvents   : -1
+}
+
+services : {
+  @table::standard_services
+}
+
+physics :{
+  analyzers: {
+    webDisplay : {
+      module_type : WebDisplay
+      exportDir   : "webDisplayExport"
+    }
+  }
+
+  e1        : [ webDisplay ]
+  end_paths : [ e1 ]
+}
