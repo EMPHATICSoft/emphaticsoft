@@ -497,7 +497,7 @@ print DEF <<EOF;
 
     <quantity name="magnetShift" value="1008.87" unit="mm"/>
     <quantity name="magnetSideWidth" value="50" unit="mm"/>
-    <quantity name="magnetSideZLength" value="168.35" unit="mm"/>
+    <quantity name="magnetSideZLength" value="160" unit="mm"/>
     <quantity name="magnetSideOHeight" value="240" unit="mm"/>
     <quantity name="magnetSideIHeight0" value="48" unit="mm"/>
     <quantity name="magnetSideIHeight1" value="62" unit="mm"/>
