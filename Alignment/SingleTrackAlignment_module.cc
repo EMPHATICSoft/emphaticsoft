@@ -42,6 +42,7 @@
 // EMPHATICSoft includes
 #include "Align/service/AlignService.h"
 #include "ChannelMap/service/ChannelMapService.h"
+#include "DataQuality/EventQuality.h"
 #include "Geometry/service/GeometryService.h"
 #include "RecoBase/SSDCluster.h"
 #include "DetGeoMap/service/DetGeoMapService.h"
@@ -109,8 +110,9 @@ namespace emph {
     std::string fClusterLabel;
     std::string fTrackSegLabel;
     std::string fTrackLabel;
-    bool        fUpstream; 
- 
+    bool        fUpstream;
+    int         fMaxEvents;
+
     //Millepede stuff
     Mille* m;
     std::vector<int> label;
@@ -136,7 +138,8 @@ namespace emph {
     fClusterLabel      (pset.get< std::string >("ClusterLabel")),
     fTrackSegLabel     (pset.get< std::string >("TrackSegLabel")),
     fTrackLabel        (pset.get< std::string >("TrackLabel")),
-    fUpstream          (pset.get< bool >("Upstream"))
+    fUpstream          (pset.get< bool >("Upstream")),
+    fMaxEvents         (pset.get< int >("MaxEvents", -1))
     {
       //this->produces< std::vector<rb::Track> >();
     }
@@ -199,6 +202,7 @@ namespace emph {
   {
     delete m;
 
+    std::cout<< "SingleTrackAlignment: Number of events used = " << usingEvent <<std::endl;
     mf::LogDebug("SingleTrackAlignment") << "SingleTrackAlignment: Number of events used = " << usingEvent;
   }
 
@@ -225,9 +229,11 @@ namespace emph {
 
 	  int sens = cl_group[ii][jj][kk]->Sensor();
 
+	  // upstream-only alignment: skip sensors downstream of the magnet
+	  // (stations 5-7 in phase 1c, stations 4-5 in phase 1b)
 	  if (fUpstream){
-	    if (cl_group[ii][jj][kk]->Station() > 4) continue;
-          }       
+	    if (x0.Z() > magnetusz) continue;
+          }
 
 	  float uncer = cl_group[ii][jj][kk]->WgtRmsStrip()*0.06;
           mf::LogDebug("SingleTrackAlignment") <<"View: "<<emgeo->GetSSDStation(ii)->GetPlane(jj)->SSD(sens)->View() ;
@@ -310,10 +316,15 @@ namespace emph {
               float gld_x; float gld_y; float gld_z;
 	      float gld_phim;
 
-	      if (sview == 1 || sview == 2 || sview == 4){ // U-VIEW
+	      // X, Y, U and W views. Phase 1c diagonal planes are all W_VIEW (4), but
+	      // phase 1b stations 2-3 have U_VIEW (3) planes, which need derivatives too.
+	      if (sview == 1 || sview == 2 || sview == 3 || sview == 4){
                 gld_x = -1.*TMath::Sin(phim);
                 gld_y = 1.*TMath::Cos(phim);
-	        gld_z = -1.*dxdz*TMath::Sin(phim) + dydz*TMath::Cos(phim);
+	        // a sensor sitting dz further downstream sees the track at z + dz, so the
+	        // residual changes by -(gld_x, gld_y).(track slope); the slope must be taken
+	        // in the same x-flipped frame as tsx, where it is (-dxdz, dydz)
+	        gld_z = -1.*dxdz*TMath::Sin(phim) - dydz*TMath::Cos(phim);
                 gld_phim = -1.*TMath::Cos(phim) * tsx - 1.*TMath::Sin(phim) * tsy;
               }
               else{
@@ -360,12 +371,16 @@ namespace emph {
     fEvtNum = evt.id().event();
 
     // if data fcl
-    std::string digitStr = std::to_string(event);
+    // use 30% of the events (event numbers ending in 1, 2 or 3), as in phase 1c,
+    // so the sample is spread over the whole run
     bool useEvent = false;
-    if (digitStr.back() == '1' || digitStr.back() == '2' || digitStr.back() == '3'){
-      useEvent = true;
-    }
-                                                  
+    int lastDigit = event % 10;
+    auto eventqual = evt.getHandle<dq::EventQuality>("dataqual");
+    if (lastDigit >= 1 && lastDigit <= 3 &&
+        eventqual->hasSSDHits) useEvent = true;
+
+    if (fMaxEvents >= 0 && usingEvent >= fMaxEvents) useEvent = false;
+                                             
     if (fCheckLineSeg){
       auto haslineseg = evt.getHandle<std::vector<rb::LineSegment>>(fTrackSegLabel);
       if (!haslineseg){
@@ -427,6 +442,10 @@ namespace emph {
           ls_group[i].resize(nPlanes);
           pullsorted[i].resize(nPlanes);
         }
+
+        // clusters and line segments are paired by index; MakeTrackSegments writes
+        // fewer line segments for events it skips (corrupted strip numbers)
+        if (linesegments.size() != clusters.size()) return;
 
         for (size_t i=0; i<clusters.size(); i++){
           int plane = clusters[i]->Plane();
