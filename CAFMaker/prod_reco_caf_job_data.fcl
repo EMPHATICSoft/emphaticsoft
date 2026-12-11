@@ -59,7 +59,7 @@ physics:
     maketracksegments: @local::standard_maketracksegments
     makesingletracks: @local::standard_makesingletracks
 #    singletrackalignment: @local::standard_singletrackalignment
-#    singletrackalignmentKalman: @local::standard_singletrackalignmentKalman
+    singletrackalignmentKalman: @local::standard_singletrackalignmentKalman
     makeprimaryvertex: @local::standard_makeprimaryvertex
     singletrackKalman: @local::standard_singletrackKalman
     primaryvertexKalman: @local::kalman_makeprimaryvertex
@@ -73,7 +73,7 @@ physics:
                maketracksegments, makesingletracks, makeprimaryvertex, 
                singletrackKalman, primaryvertexKalman,
               # arichring, arichreco, singletrackalignment,
-              # singletrackalignmentKalman,
+               singletrackalignmentKalman,
               # adcreco, backovreco, gasckovreco,
                cafmaker
              ]
