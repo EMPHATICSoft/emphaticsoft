@@ -10,6 +10,7 @@ standard_cafmaker:{
     ArichIDLabel:      "arichreco"
     BACkovHitLabel:    "backovreco"
     DataQualLabel:     "dataqual"
+    SyncQualLabel:     "raw:TimeSync"
     GasCkovHitLabel:   "gasckovreco"
     LineSegLabel:      "maketracksegments"
     SpacePointLabel:   "maketracksegments"

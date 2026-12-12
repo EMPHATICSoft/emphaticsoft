@@ -18,7 +18,17 @@ standard_adcreco:
 
   T0_low: 10
   T0_high: 40
-  
+
+  Trigger_slopemin: 0
+  GasCkov_slopemin: 12
+  BACkov_slopemin:  10
+  LGCalo_slopemin:  0
+  T0_slopemin:      0
+
+  DumpWaveforms:  false
+  DumpDetectors: [ "all" ]  # or a subset, e.g. [ "GasCkov", "BACkov" ]
+  NWvfmEvents:    20        # single-event histograms for the first N events
+  WvfmTree:       false      # fill V1720WvfmTree
 }
 
 END_PROLOG

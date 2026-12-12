@@ -74,7 +74,7 @@ physics:
                singletrackKalman, primaryvertexKalman,
               # arichring, arichreco, singletrackalignment,
                singletrackalignmentKalman,
-              # adcreco, backovreco, gasckovreco,
+               adcreco, backovreco, gasckovreco,
                cafmaker
              ]
 

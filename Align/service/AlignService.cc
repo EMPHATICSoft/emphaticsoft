@@ -53,6 +53,10 @@ namespace emph
     std::cout << "AlignService: using " << alignFile
               << " for SSD alignment." << std::endl;
     }
+
+    // Called even when alignment is disabled. In that case LoadSSDConsts
+    // stores a zero shift and rotation for every sensor (see Align/Align.cxx),
+    // so no constants are applied.
     fAlign->LoadSSDConsts(alignFile);
   }
 

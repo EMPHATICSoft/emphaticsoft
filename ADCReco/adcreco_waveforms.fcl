@@ -1,0 +1,18 @@
+# Turn the V1720 raw-waveform dump on.  Overlay on any job that runs adcreco:
+#
+#   lar -c ADCReco/adcreco_waveforms.fcl -s <raw artdaq file> -n 200
+#
+# Everything lands in the TFileService file under the adcreco module's
+# directory:
+#   V1720WvfmTree                  samples + window + Q/T for every dumped channel
+#   AvgWvfm_<Det>_<chan>           mean waveform shape per channel
+#   Wvfm_r<run>_s<sub>_e<evt>_<Det>_ch<chan>   single-event waveforms (first N events)
+#
+# Analyse with comparisons/validations/v1720_window_plots.C.
+
+#include "adcreco_job.fcl"
+
+physics.producers.adcreco.DumpWaveforms: false
+physics.producers.adcreco.DumpDetectors: [ "GasCkov", "BACkov" ]
+physics.producers.adcreco.NWvfmEvents:   50
+physics.producers.adcreco.WvfmTree:      true

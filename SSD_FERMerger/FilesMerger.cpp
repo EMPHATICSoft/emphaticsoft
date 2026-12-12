@@ -65,6 +65,7 @@ namespace ssd {
       //std::cout << "Run Number " << runNumber << std::endl;
       runNumber_ = runNumber;
       subrunNumber_ = subrunNumber;
+      dir_ = dir;
       if (stationNames_.size() == 0)
 	{
 	  cout << __PRETTY_FUNCTION__ << "You need to set the station names first!" << endl;
@@ -150,6 +151,9 @@ namespace ssd {
 	  return -1;
 	}
       stationBuffers_.clear();
+      // Fix: ring buffer; a new run starts an empty cache.
+      if (cacheRun_ != runNumber_) { rawCache_.clear(); cacheRun_ = runNumber_; }
+      const int curSub = atoi(subrunNumber_.c_str());
       //  for(multimap<string,string>::iterator fileIt=filesList_.begin(); fileIt != filesList_.end(); fileIt++)
       //  {
       //    cout << __PRETTY_FUNCTION__ << fileIt->first << ":" << fileIt->second << endl;
@@ -158,6 +162,19 @@ namespace ssd {
 	{
 	  pair<multimap<string, string>::iterator, multimap<string, string>::iterator> stationRange;
 	  stationRange = filesList_.equal_range(stationNames_[station]);
+	  // Fix: already in the ring buffer (read as the previous merge's lookahead)? Reuse it only if the
+	  // files' total size on disk still matches (a file still being written when it was cached is re-read).
+	  uint64_t diskSize = 0;
+	  for (multimap<string, string>::iterator f = stationRange.first; f != stationRange.second; f++)
+	    {
+	      ifstream sz(f->second.c_str(), ios::binary | ios::ate);
+	      if (sz.is_open()) diskSize += (uint64_t)sz.tellg();
+	    }
+	  if (rawCache_[stationNames_[station]].count(curSub) && rawCache_[stationNames_[station]][curSub].size() == diskSize)
+	    {
+	      stationBuffers_[stationNames_[station]] = rawCache_[stationNames_[station]][curSub];
+	      continue;
+	    }
 	  string stationBuffer = "";
 	  for (multimap<string, string>::iterator fileIt = stationRange.first; fileIt != stationRange.second; fileIt++)
 	    {
@@ -206,6 +223,39 @@ namespace ssd {
 	  stationBuffers_[stationNames_[station]] = stationBuffer;
 	  //    break;
 	}
+
+      // Fix: per board, the previous and next subrun files too (empty if missing), through the ring buffer.
+      boardBuffers_.clear();
+      boardBufferSubs_.clear();
+      for (unsigned int station = 0; station < stationNames_.size(); station++)
+	{
+	  const std::string& name = stationNames_[station];
+	  std::map<int,std::string>& cache = rawCache_[name];
+	  cache[curSub] = stationBuffers_[name];
+	  std::vector<std::string>& bufs = boardBuffers_[name];
+	  for (int d = -1; d <= 1; d++)
+	    {
+	      const int s = curSub + d;
+	      boardBufferSubs_[name].push_back(s);
+	      if (!cache.count(s))
+		{
+		  std::string b;
+		  if (s >= 1)
+		    for (const std::string& f : findStationFiles(name, std::to_string(s)))
+		      {
+			cout << "[TriggerAlign] reading " << f << endl;
+			ifstream in(f.c_str(), ios::binary);
+			b.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+		      }
+		  if (b.empty()) { bufs.push_back(b); continue; }  // missing file: not cached, looked up again next time
+		  cache[s] = b;
+		}
+	      bufs.push_back(cache[s]);
+	    }
+	  // keep only N-1..N+1
+	  for (std::map<int,std::string>::iterator it = cache.begin(); it != cache.end();)
+	    if (it->first < curSub - 1 || it->first > curSub + 1) cache.erase(it++); else ++it;
+	}
       return 0;
     }
   
@@ -244,10 +294,114 @@ namespace ssd {
       ofstream myfile;
       std::string summary = "RunSummary.txt";
       myfile.open(summary);
+
+      // Fix: reference trigger range = FER0's current subrun file; report every board's offset.
+      {
+	const std::string ref = stationNames_.empty() ? "" : stationNames_[0];
+	if (!triggerRange(stationBuffers_[ref], refFirstTrigger_, refLastTrigger_))
+	  {
+	    cout << __PRETTY_FUNCTION__ << "No triggers in reference board " << ref << ": subrun skipped" << endl;
+	    myfile.close();
+	    return -1;
+	  }
+	for (unsigned int s = 0; s < stationNames_.size(); s++)
+	  {
+	    uint64_t f = 0, l = 0;
+	    if (triggerRange(stationBuffers_[stationNames_[s]], f, l))
+	      cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << stationNames_[s]
+		   << " first " << f << " last " << l << " reference " << ref << " first " << refFirstTrigger_
+		   << " last " << refLastTrigger_ << " old-merger shift " << (int64_t)refFirstTrigger_ - (int64_t)f << endl;
+	    else
+	      cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << stationNames_[s] << " no triggers" << endl;
+	  }
+
+	// Counter-offset fix: per board, the constant offset of its trigger counter from FER0's (0 for nearly all boards).
+	// FER2-4 count BCO at half FER0's rate (merge() doubles their BCO), so their gaps are doubled too.
+	counterOffset_.clear();
+	std::map<uint64_t,uint32_t> refTimes;
+	triggerTimes(stationBuffers_[ref], refTimes);
+	for (unsigned int s = 1; s < stationNames_.size(); s++)
+	  {
+	    const std::string& name = stationNames_[s];
+	    std::map<uint64_t,uint32_t> boardTimes;
+	    for (const std::string& b : boardBuffers_[name])
+	      triggerTimes(b, boardTimes);
+	    if (boardTimes.empty())
+	      continue;
+	    const unsigned boardScale = (name == "FER2" || name == "FER3" || name == "FER4") ? 2 : 1;
+	    unsigned matched = 0, compared = 0;
+	    const int64_t off = findCounterOffset(refTimes, 1, boardTimes, boardScale, matched, compared);
+	    counterOffset_[name] = off;
+	    if (off != 0 || compared < 20 || matched < 0.9 * compared)
+	      cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name
+		   << " counter offset " << off << " (" << matched << " of " << compared << " trigger gaps match " << ref << ")" << endl;
+	  }
+
+	// Drift fix (low-rate runs): some boards' file numbering runs ahead of or behind FER0's by several
+	// files, more than the N-1..N+1 files read above.
+	// A board is drifted when its own file's trigger range spans >= 20, under half of it inside FER0's range, and no verified counter
+	// offset explains it. Its files up to kDriftSearch away are searched; those holding triggers in FER0's range (and the
+	// files between, at least N-1..N+1, so the High BCO carry runs file by file) replace its buffers, and the offset is checked again.
+	const int curSub = atoi(subrunNumber_.c_str());
+	for (unsigned int s = 1; s < stationNames_.size(); s++)
+	  {
+	    const std::string& name = stationNames_[s];
+	    uint64_t f = 0, l = 0;
+	    if (!triggerRange(stationBuffers_[name], f, l) || l - f < 20)
+	      continue;
+	    const int64_t in = std::min<int64_t>(l, refLastTrigger_) - std::max<int64_t>(f, refFirstTrigger_);
+	    if (in > 0 && 2 * in >= (int64_t)(l - f))
+	      continue;
+	    if (counterOffset_.count(name) && counterOffset_[name] != 0)
+	      continue;  // a verified constant counter offset (findCounterOffset only returns non-zero offsets that pass)
+	    std::map<int,std::string> found;
+	    int lo = curSub - 1, hi = curSub + 1;
+	    bool covered = false;
+	    for (int d = -kDriftSearch; d <= kDriftSearch; d++)
+	      {
+		const int sub = curSub + d;
+		if (sub < 1)
+		  continue;
+		std::string b;
+		for (const std::string& file : findStationFiles(name, std::to_string(sub)))
+		  {
+		    ifstream fin(file.c_str(), ios::binary);
+		    b.append(std::istreambuf_iterator<char>(fin), std::istreambuf_iterator<char>());
+		  }
+		found[sub] = b;
+		uint64_t bf = 0, bl = 0;
+		if (triggerRange(b, bf, bl) && std::min<uint64_t>(bl, refLastTrigger_) >= std::max<uint64_t>(bf, refFirstTrigger_))
+		  { lo = std::min(lo, sub); hi = std::max(hi, sub); covered = true; }
+	      }
+	    if (!covered || (lo == curSub - 1 && hi == curSub + 1))
+	      {
+		cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name << " drifted: own file triggers "
+		     << f << "-" << l << (covered ? ", covered by files N-1..N+1 (already read)" : ", no file within " + std::to_string(kDriftSearch) + " subruns covers " + ref + "'s range") << endl;
+		continue;
+	      }
+	    boardBuffers_[name].clear();
+	    boardBufferSubs_[name].clear();
+	    std::map<uint64_t,uint32_t> boardTimes;
+	    for (int sub = lo; sub <= hi; sub++)
+	      {
+		boardBuffers_[name].push_back(found[sub]);
+		boardBufferSubs_[name].push_back(sub);
+		triggerTimes(found[sub], boardTimes);
+	      }
+	    const unsigned boardScale = (name == "FER2" || name == "FER3" || name == "FER4") ? 2 : 1;
+	    unsigned matched = 0, compared = 0;
+	    const int64_t off = findCounterOffset(refTimes, 1, boardTimes, boardScale, matched, compared);
+	    counterOffset_[name] = off;
+	    cout << "[TriggerAlign] Run " << runNumber_ << " subrun " << subrunNumber_ << " " << name << " drifted: own file triggers "
+		 << f << "-" << l << "; files " << lo << "-" << hi << " read, counter offset " << off << " (" << matched << " of " << compared
+		 << " trigger gaps match " << ref << ")" << endl;
+	  }
+      }
     
       for (map<string, string>::iterator buffer = stationBuffers_.begin(); buffer != stationBuffers_.end(); buffer++)
 	{
 	  stationName = buffer->first;
+	  const int64_t counterOffset = counterOffset_.count(stationName) ? counterOffset_[stationName] : 0;
 	  //	unsigned int bufferPos = 0;
 	  //	EventMonicelli *currentEvent = 0;
 	  //	unsigned int currentTrigger = 0;
@@ -291,6 +445,19 @@ namespace ssd {
 		stationDelay     = 4; //85;//-0x58; //Time for trigger to reach FPGA
 	      }
 	    
+	      // Fix: parse this board's previous, current and next subrun files, each with fresh parser state.
+	      const std::vector<std::string>& boardBufs = boardBuffers_[stationName];
+	      for (size_t ib = 0; ib < boardBufs.size(); ++ib) {
+	      const std::string& data = boardBufs[ib];
+	      // Timestamp fix: subrun of this buffer (N-1..N+1; drifted boards: more) and the High BCO bits it starts with.
+	      const int fileSub = boardBufferSubs_[stationName][ib];
+	      uint64_t highBco = 0;
+	      {
+		std::map<int,uint64_t>& ends = highBcoEnd_[stationName];
+		std::map<int,uint64_t>::iterator it = ends.lower_bound(fileSub);
+		if (it != ends.begin()) { --it; highBco = it->second; }
+	      }
+	      if (data.size() <= 8) continue;
 	      uint32_t word = 0;
 	      uint32_t bco = 0;
 	      uint32_t previousWord;
@@ -300,11 +467,10 @@ namespace ssd {
 	      uint32_t previousTriggerNumber_ = -1;
 	    
 	      uint64_t veryFirstTrigger_ = 0;
-	      uint64_t highBco = 0;
 	      bool getout = false;
 	      bool isFirstTrigger = true;
 	    
-	      std::cout << __PRETTY_FUNCTION__ << "File size: " << buffer->second.size() << std::endl;
+	      std::cout << __PRETTY_FUNCTION__ << "File size: " << data.size() << std::endl;
 	    
 	      int type, dataType;
 	    
@@ -312,25 +478,25 @@ namespace ssd {
 	    
 	      unsigned int increment = sizeof(uint64_t);
 	      unsigned int offset = 8;
-	      int len = buffer->second.size();
+	      int len = data.size();
 	    
 	      unsigned char seqId;
 	    
 	      //for ( int i=0; i<len; i+=increment)
 	      //for ( int i=offset; i<100;)
-	      //	std::cout << buffer->second[i] << std::endl;
+	      //	std::cout << data[i] << std::endl;
 	      //for (int i = offset; i < 2000;)
 	      for (int i = offset; i < len;)
 		{
 		  if (getout)
 		    break;
 		  //if((int)triggerNumber_ > 10) break;
-		  unsigned char blockLengthC = buffer->second[i];
+		  unsigned char blockLengthC = data[i];
 		  unsigned int numberOfQuadWords = (unsigned int)blockLengthC; //*2;
 		  //std::cout << "Quad words: " << numberOfQuadWords << " i " << i << " len " << len << " nextI "
 		  //		<< i + numberOfQuadWords*8 + 3 << std::endl;
 		
-		  seqId = buffer->second[i + 2];
+		  seqId = data[i + 2];
 		  if (!(lastSeqId_ + 1 == seqId ||
 			(lastSeqId_ == 255 && seqId == 0)))
 		    {
@@ -344,8 +510,8 @@ namespace ssd {
 		    {
 		      previousWord = word;
 		      previousBco = bco;
-		      word = (((buffer->second[i]) & 0xff)) + (((buffer->second[i + 1]) & 0xff) << 8) + (((buffer->second[i + 2]) & 0xff) << 16) + (((buffer->second[i + 3]) & 0xff) << 24);
-		      bco = (((buffer->second[i + 4]) & 0xff)) + (((buffer->second[i + 5]) & 0xff) << 8) + (((buffer->second[i + 6]) & 0xff) << 16) + (((buffer->second[i + 7]) & 0xff) << 24);
+		      word = (((data[i]) & 0xff)) + (((data[i + 1]) & 0xff) << 8) + (((data[i + 2]) & 0xff) << 16) + (((data[i + 3]) & 0xff) << 24);
+		      bco = (((data[i + 4]) & 0xff)) + (((data[i + 5]) & 0xff) << 8) + (((data[i + 6]) & 0xff) << 16) + (((data[i + 7]) & 0xff) << 24);
 		    
 		      type = word & 0xf;
 		      dataType = (word >> 4) & 0xf;
@@ -558,15 +724,14 @@ namespace ssd {
 				{
 				  std::cout << "[" << __LINE__ << "] EVENT DATA BCO: " << hex << eventBCO << " - bco: " << bco << " - " << dec << bco << " Trigger number: " << dec << triggerNumber_ << std::endl;
 				}
-			      if (isFirstTrigger) //triggerNumber_ == 0)
-				{
-				  isFirstTrigger = false;
-				  std::cout << "[" << __LINE__ << "]First trigger: " << triggerNumber_ << " bco: " << hex << eventBCO << dec << std::endl;
-				  if (triggerNumber_ != 0)
-				    std::cout << "[" << __LINE__ << "]ERROR - First trigger should be 0 and instead is : " << triggerNumber_ << " bco: " << hex << eventBCO << dec << std::endl;
-				  veryFirstTrigger_ = triggerNumber_;
-				}
-			      triggerNumber_ -= veryFirstTrigger_;
+			      // Fix: count from FER0's first trigger; triggers outside FER0's range belong to another subrun.
+			      // A board whose counter runs a constant amount ahead of FER0's is first brought onto FER0's count.
+			      {
+				const int64_t t = (int64_t)triggerNumber_ - counterOffset;
+				if (t < (int64_t)refFirstTrigger_ || t > (int64_t)refLastTrigger_)
+				  continue;
+				triggerNumber_ = (uint32_t)(t - (int64_t)refFirstTrigger_);
+			      }
 			    
 			      if (memory_[station].find(eventBCO) == memory_[station].end() && memory_[station].find(eventBCO - 1) == memory_[station].end() && memory_[station].find(eventBCO + 1) == memory_[station].end() && memory_[station].find(eventBCO - 2) == memory_[station].end() && memory_[station].find(eventBCO + 2) == memory_[station].end() && memory_[station].find(eventBCO + 3) == memory_[station].end() && memory_[station].find(eventBCO - 3) == memory_[station].end() && memory_[station].find(eventBCO + 4) == memory_[station].end() && memory_[station].find(eventBCO - 4) == memory_[station].end() && memory_[station].find(eventBCO + 5) == memory_[station].end() && memory_[station].find(eventBCO - 5) == memory_[station].end() && memory_[station].find(eventBCO + 6) == memory_[station].end() && memory_[station].find(eventBCO - 6) == memory_[station].end() && memory_[station].find(eventBCO + 7) == memory_[station].end() && memory_[station].find(eventBCO - 7) == memory_[station].end() && memory_[station].find(eventBCO + 8) == memory_[station].end() && memory_[station].find(eventBCO - 8) == memory_[station].end() && memory_[station].find(eventBCO + 9) == memory_[station].end() && memory_[station].find(eventBCO - 9) == memory_[station].end() && memory_[station].find(eventBCO + 10) == memory_[station].end() && memory_[station].find(eventBCO - 10) == memory_[station].end())
 				{
@@ -638,6 +803,8 @@ namespace ssd {
 		    } //END of BLOCK
 		}
 	      cout << "If station 0, 1, 2 or 3 must match  Last Trigger #: " << dec << triggerNumber_ << "-------------" << endl;
+	      highBcoEnd_[stationName][fileSub] = highBco;  // timestamp fix: carried into the next subrun file
+	      } // end of loop over the board's subrun files
 	      //cout << " Number of unmatched triggers: " << dec << unmatchedTriggers << endl;
 	    }
 	}
@@ -688,6 +855,137 @@ namespace ssd {
       return 0;
     }
   
+    //-----------------------------------------------------------------------
+    // Fix (2026-11-24): files of one board for another subrun of the same run, sorted.
+    std::vector<std::string> FilesMerger::findStationFiles(const std::string& station, const std::string& subrun)
+    {
+      std::vector<std::string> files;
+      const std::string subDir = dir_ + "OtsData/";
+      DIR* pDir = opendir(subDir.c_str());
+      if (!pDir) return files;
+      struct dirent* e;
+      while ((e = readdir(pDir)))
+	{
+	  std::string fileName = e->d_name;
+	  if (fileName.find("Run" + runNumber_ + "_") != string::npos && fileName.find("_" + subrun + "_") != string::npos
+	      && fileName.find(station) != string::npos)
+	    files.push_back(subDir + "/" + fileName);
+	}
+      closedir(pDir);
+      sort(files.begin(), files.end());
+      return files;
+    }
+
+    //-----------------------------------------------------------------------
+    // Fix (2026-11-24): first and last absolute trigger number (type 8 / 0xf words) in one board's data.
+    bool FilesMerger::triggerRange(const std::string& data, uint64_t& first, uint64_t& last)
+    {
+      bool found = false;
+      const int len = data.size();
+      for (int i = 8; i < len;)
+	{
+	  unsigned int nq = (unsigned char)data[i];
+	  i += 3;
+	  for (unsigned int q = 0; q < nq && i + 8 <= len; q++, i += 8)
+	    {
+	      uint32_t word = (data[i] & 0xff) + ((data[i + 1] & 0xff) << 8) + ((data[i + 2] & 0xff) << 16) + ((uint32_t)(data[i + 3] & 0xff) << 24);
+	      if ((word & 0xf) == 8 && ((word >> 4) & 0xf) == 0xf)
+		{
+		  uint64_t t = (word >> 8) & 0xffffff;
+		  if (!found) first = t;
+		  last = t;
+		  found = true;
+		}
+	    }
+	}
+      return found;
+    }
+
+    //-----------------------------------------------------------------------
+    // Counter-offset fix (2026-11-30): absolute trigger number -> low 32 BCO bits of its trigger word, added to times.
+    void FilesMerger::triggerTimes(const std::string& data, std::map<uint64_t,uint32_t>& times)
+    {
+      const int len = data.size();
+      for (int i = 8; i < len;)
+	{
+	  unsigned int nq = (unsigned char)data[i];
+	  i += 3;
+	  for (unsigned int q = 0; q < nq && i + 8 <= len; q++, i += 8)
+	    {
+	      uint32_t word = (data[i] & 0xff) + ((data[i + 1] & 0xff) << 8) + ((data[i + 2] & 0xff) << 16) + ((uint32_t)(data[i + 3] & 0xff) << 24);
+	      if ((word & 0xf) == 8 && ((word >> 4) & 0xf) == 0xf)
+		{
+		  uint32_t bco = (data[i + 4] & 0xff) + ((data[i + 5] & 0xff) << 8) + ((data[i + 6] & 0xff) << 16) + ((uint32_t)(data[i + 7] & 0xff) << 24);
+		  times[(word >> 8) & 0xffffff] = bco;
+		}
+	    }
+	}
+    }
+
+    //-----------------------------------------------------------------------
+    // Counter-offset fix (2026-11-30): offset C of a board's trigger counter from the reference's, found from the time gaps
+    // between consecutive triggers (independent of station delays and the High BCO bits): gap(ref, t) must equal gap(board, t + C)
+    // within kTol ticks (seen: within +-2). C = 0 is kept when it matches; otherwise candidates come from a vote over reference
+    // gaps and the best is accepted only if it matches too. matched / compared: gaps of the result (compared 0: no verdict, C = 0).
+    int64_t FilesMerger::findCounterOffset(const std::map<uint64_t,uint32_t>& ref, unsigned refScale,
+					   const std::map<uint64_t,uint32_t>& board, unsigned boardScale,
+					   unsigned& matched, unsigned& compared)
+    {
+      const int64_t  kTol = 3;           // gap tolerance, reference BCO ticks
+      const unsigned kMinCompared = 20;  // gaps needed for a verdict
+      const double   kMinShare = 0.9;    // share of gaps that must match
+      const unsigned kVoteSample = 300, kMaxCandidatesPerGap = 50;
+      std::map<uint64_t,int64_t> refGaps, boardGaps;
+      for (std::map<uint64_t,uint32_t>::const_iterator it = ref.begin(); it != ref.end(); ++it)
+	{
+	  std::map<uint64_t,uint32_t>::const_iterator nx = ref.find(it->first + 1);
+	  if (nx != ref.end()) refGaps[it->first] = (int64_t)(uint32_t)(nx->second - it->second) * refScale;
+	}
+      for (std::map<uint64_t,uint32_t>::const_iterator it = board.begin(); it != board.end(); ++it)
+	{
+	  std::map<uint64_t,uint32_t>::const_iterator nx = board.find(it->first + 1);
+	  if (nx != board.end()) boardGaps[it->first] = (int64_t)(uint32_t)(nx->second - it->second) * boardScale;
+	}
+      auto score = [&](int64_t c, unsigned& m, unsigned& n) {
+	m = n = 0;
+	for (std::map<uint64_t,int64_t>::const_iterator it = refGaps.begin(); it != refGaps.end(); ++it)
+	  {
+	    if ((int64_t)it->first + c < 0) continue;
+	    std::map<uint64_t,int64_t>::const_iterator b = boardGaps.find(it->first + c);
+	    if (b == boardGaps.end()) continue;
+	    n++;
+	    if (std::llabs(it->second - b->second) <= kTol) m++;
+	  }
+      };
+      auto good = [&](unsigned m, unsigned n) { return n >= kMinCompared && m >= kMinShare * n; };
+      score(0, matched, compared);
+      if (good(matched, compared) || refGaps.empty() || boardGaps.empty())
+	return 0;
+      // vote: board triggers whose gap equals a reference gap (within kTol), for a sample of reference gaps
+      std::vector<std::pair<int64_t,uint64_t> > byGap;
+      for (std::map<uint64_t,int64_t>::const_iterator it = boardGaps.begin(); it != boardGaps.end(); ++it)
+	byGap.push_back(std::make_pair(it->second, it->first));
+      std::sort(byGap.begin(), byGap.end());
+      std::map<int64_t,unsigned> votes;
+      unsigned sampled = 0;
+      for (std::map<uint64_t,int64_t>::const_iterator it = refGaps.begin(); it != refGaps.end() && sampled < kVoteSample; ++it, ++sampled)
+	{
+	  std::vector<std::pair<int64_t,uint64_t> >::iterator lo =
+	    std::lower_bound(byGap.begin(), byGap.end(), std::make_pair(it->second - kTol, (uint64_t)0));
+	  std::vector<std::pair<int64_t,uint64_t> >::iterator hi =
+	    std::upper_bound(byGap.begin(), byGap.end(), std::make_pair(it->second + kTol, (uint64_t)-1));
+	  if (hi - lo > (long)kMaxCandidatesPerGap) continue;  // gap too common to tell
+	  for (; lo != hi; ++lo) votes[(int64_t)lo->second - (int64_t)it->first]++;
+	}
+      int64_t best = 0; unsigned bestVotes = 0;
+      for (std::map<int64_t,unsigned>::const_iterator v = votes.begin(); v != votes.end(); ++v)
+	if (v->second > bestVotes) { best = v->first; bestVotes = v->second; }
+      unsigned m = 0, n = 0;
+      if (bestVotes > 0) score(best, m, n);
+      if (best != 0 && good(m, n)) { matched = m; compared = n; return best; }
+      return 0;  // no better offset: keep the counters as they are (matched / compared still describe C = 0)
+    }
+
     //-----------------------------------------------------------------------
     int FilesMerger::writeMergedFiles(string filesDirectory, string fileName)
     {
