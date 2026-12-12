@@ -4,8 +4,7 @@ standard_runhistory:
 {
   LoadFromDB: true
   QEURL: "https://dbdata0vm.fnal.gov:9443/QE/emphatic_prod/query?"
-  # must be the same file atonce.sh rewrites each iteration (SSDAlign_1b.txt for phase 1b runs)
-  AlignFilename: "/exp/emph/app/users/dtbsimms/Phase1bAlignment/emphaticsoft/ConstBase/Align/SSDAlign_1b.txt"
+  AlignFilename: ""
 }
 
 END_PROLOG
