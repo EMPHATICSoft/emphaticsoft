@@ -152,9 +152,8 @@ namespace emph
     }
     catch (const WebAPIException &we) {
       std::string err(we.what());
-      if (!err.find("variable not found")) {
-	mf::LogError("SpillInfo") << "Exception encountered: " 
-				  << we.what();
+      if (!(err.find("variable not found") == std::string::npos)) {
+		mf::LogError("SpillInfo") << "Exception encountered: " << we.what();
 	std::abort();
       }
     }

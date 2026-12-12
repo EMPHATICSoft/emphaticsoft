@@ -47,6 +47,7 @@
 #include "TRandom3.h"
 #include "TH1D.h"
 #include "TVector3.h"
+#include "TString.h"
 // Framework includes
 #include "art/Framework/Core/EDProducer.h"
 #include "art/Framework/Core/ModuleMacros.h"
@@ -158,6 +159,15 @@ namespace emph{
 	     std::map<cmap::EChannel,size_t> fResIndex; //echan -> index in fRes
 	     int    fSpotHiLo   = -1;
 	     double fSpotGammaK = 1.;
+	     //   per-MaPMT terms (optional, maps from 2026-12-11; add_mapmt_terms.py):
+	     //   mapmt_xrel_same [HiLo x D] extra light in the CROSSED MaPMT on top of xrel_same, with a per-event
+	     //                   gamma intensity of shape mapmt_gamma_k (data: HiLo 3 lights up ~3-5x more than the
+	     //                   centre tube HiLo 4 the map was built on); mapmt_eff [HiLo] photon efficiency scale
+	     //                   (data: HiLo 6 collects ~0.3 of the MC ring light)
+	     TH1D*  fMapmtXrel[9] = {nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr}; //owned
+	     double fMapmtK[9]   = {1.,1.,1.,1.,1.,1.,1.,1.,1.};
+	     double fMapmtEff[9] = {1.,1.,1.,1.,1.,1.,1.,1.,1.};
+	     void   ClearMapmt();
 	     double HistAt(const TH1D* h, double x) const; //bin content, under/overflow -> first/last bin
 
 	     std::map<cmap::EChannel,std::vector<cmap::EChannel>> channel_neighbor;
@@ -234,6 +244,7 @@ void ARICHDigitizer::endRun(art::Run &run){
   delete fXdropSame; fXdropSame = nullptr; delete fXdropOther; fXdropOther = nullptr;
   delete fXrelGap; fXrelGap = nullptr;
   delete fSpotDist; fSpotDist = nullptr; fResIndex.clear();
+  ClearMapmt();
   channel_neighbor.clear();
 }
 
@@ -364,6 +375,7 @@ void ARICHDigitizer::LoadResidualMap()
     delete fXrelSame; fXrelSame = nullptr; delete fXrelOther; fXrelOther = nullptr; delete fSpotDist; fSpotDist = nullptr;
     delete fXdropSame; fXdropSame = nullptr; delete fXdropOther; fXdropOther = nullptr;
     delete fXrelGap; fXrelGap = nullptr;
+    ClearMapmt();
     if(fResidualMapFile.empty()) return;
     std::string path = fResidualMapFile;
     if(!cet::file_exists(path)){
@@ -390,6 +402,24 @@ void ARICHDigitizer::LoadResidualMap()
     fXdropSame  = own(dynamic_cast<TH1D*>(f->Get("xdrop_same")),  "res_xdrop_same");
     fXdropOther = own(dynamic_cast<TH1D*>(f->Get("xdrop_other")), "res_xdrop_other");
     fXrelGap    = own(dynamic_cast<TH1D*>(f->Get("xrel_gap")),    "res_xrel_gap");   // optional (maps from 2026-12-10)
+    // per-MaPMT terms (optional)
+    std::string mapmtMsg;
+    if(TH2D* hx = dynamic_cast<TH2D*>(f->Get("mapmt_xrel_same"))){
+      for(int hl = 0; hl < 9 && hl < hx->GetNbinsX(); ++hl){
+        TH1D* row = hx->ProjectionY(Form("res_mapmt_xrel_%d", hl), hl + 1, hl + 1);
+        row->SetDirectory(nullptr);
+        if(row->GetMaximum() > 0.){ fMapmtXrel[hl] = row; mapmtMsg += Form(" xrel HiLo %d", hl); }
+        else delete row;
+      }
+    }
+    if(TH1D* hk = dynamic_cast<TH1D*>(f->Get("mapmt_gamma_k")))
+      for(int hl = 0; hl < 9 && hl < hk->GetNbinsX(); ++hl){ const double k = hk->GetBinContent(hl + 1); if(k > 0.) fMapmtK[hl] = k; }
+    if(TH1D* he = dynamic_cast<TH1D*>(f->Get("mapmt_eff")))
+      for(int hl = 0; hl < 9 && hl < he->GetNbinsX(); ++hl){
+        const double e = he->GetBinContent(hl + 1);
+        if(e >= 0. && e <= 1.) fMapmtEff[hl] = e;
+        if(fMapmtEff[hl] < 1.) mapmtMsg += Form(" eff HiLo %d = %.2f", hl, fMapmtEff[hl]);
+      }
     if(hspot && par && fSpotDist){
       fSpotHiLo   = (int)std::lround(par->GetBinContent(1));
       fSpotGammaK = par->GetBinContent(2);
@@ -412,7 +442,13 @@ void ARICHDigitizer::LoadResidualMap()
     mf::LogInfo("ARICHDigitizer") << "Residual map loaded from " << path << ": floor " << sumFloor
       << " hits/event, xrel same/other/gap " << (fXrelSame ? "yes" : "no") << "/" << (fXrelOther ? "yes" : "no")
       << "/" << (fXrelGap ? "yes" : "no")
-      << ", spot " << nSpot << " channels in HiLo " << fSpotHiLo << " (gamma k " << fSpotGammaK << ")";
+      << ", spot " << nSpot << " channels in HiLo " << fSpotHiLo << " (gamma k " << fSpotGammaK << ")"
+      << ", per-MaPMT:" << (mapmtMsg.empty() ? std::string(" none") : mapmtMsg);
+}
+
+void ARICHDigitizer::ClearMapmt()
+{
+    for(int hl = 0; hl < 9; ++hl){ delete fMapmtXrel[hl]; fMapmtXrel[hl] = nullptr; fMapmtK[hl] = 1.; fMapmtEff[hl] = 1.; }
 }
 
 double ARICHDigitizer::HistAt(const TH1D* h, double x) const
@@ -712,6 +748,10 @@ void ARICHDigitizer::produce(art::Event& evt)
 	// Photons only: the charged particle crossing the anode (wavelength == 0) is always on.
 	if(wavelength != 0. && rand_gen->Uniform(0,1) < fHitDropout)continue;
 
+	// per-MaPMT photon efficiency (residual map mapmt_eff; data: HiLo 6 ~0.3 of the MC ring light).
+	// Photons only; cross-talk follows automatically since only surviving hits seed it.
+	if(wavelength != 0. && HiLo >= 0 && HiLo < 9 && fMapmtEff[HiLo] < 1. && rand_gen->Uniform(0,1) > fMapmtEff[HiLo])continue;
+
 	// residual-map thinning of photon hits where the MC is above data (relative to the crossed anode);
 	// spot channels are left to the spot model, as when the map was measured
 	if(crossed && wavelength != 0. && (fXdropSame || fXdropOther)){
@@ -774,6 +814,10 @@ void ARICHDigitizer::produce(art::Event& evt)
      // the map is the measured data-MC excess, which already contains it.
      if(!fRes.empty()){
        const double g = spotOn ? DrawGamma(fSpotGammaK) : 0.;
+       // per-MaPMT extra light in the crossed MaPMT (anode crossings only, not gaps), own gamma intensity
+       const TH1D* mx = (crossed && !crossGap && crossHiLo >= 0 && crossHiLo < 9) ? fMapmtXrel[crossHiLo] : nullptr;
+       const double kx = mx ? fMapmtK[crossHiLo] : 1.;
+       const double gx = mx ? DrawGamma(kx) : 0.;
        for(const auto& rc : fRes){
          const cmap::EChannel& nch = rc.echan;
          if(find(used_echan.begin(), used_echan.end(), nch) != used_echan.end())continue;
@@ -790,6 +834,13 @@ void ARICHDigitizer::produce(art::Event& evt)
              const double px = HistAt(crossGap ? (fXrelGap ? fXrelGap : fXrelOther)
                                                : (rc.hilo == crossHiLo ? fXrelSame : fXrelOther), D);
              if(px > 0. && rand_gen->Uniform(0,1) < px){ fire = true; t = crossTime; }
+           }
+           if(!fire && mx && rc.hilo == crossHiLo && !(spotOn && rc.spotAmp > 0.)){
+             const double sv  = std::min(HistAt(mx, D), 0.95);
+             if(sv > 0.){
+               const double lam = kx*(std::pow(1. - sv, -1./kx) - 1.);
+               if(rand_gen->Uniform(0,1) < 1. - std::exp(-lam*gx)){ fire = true; t = crossTime; }
+             }
            }
          }
          // floor: beam-correlated diffuse light + hot channels (data events with no particle in the ARICH
