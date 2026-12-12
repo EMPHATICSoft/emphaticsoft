@@ -345,8 +345,9 @@ namespace emph {
           else
           { // for SingelTrackAlignment
             // ONE CLUSTER PER PLANE
-            // If there are more clusters than sensors, skip event
-            if (clusters.size() == nPlanes)
+            // If there are more clusters than sensors, skip event.
+            // Also need a track segment in every region (MakeTrackSegments skips corrupted events).
+            if (clusters.size() == nPlanes && nts1 > 0 && nts2 > 0 && nts3 > 0)
             {
               for (auto i : clustMap)
               {
