@@ -67,7 +67,35 @@ namespace alignment {
     double observation,
     double variance)
   {
-    const std::size_t n = fMean.size();
+    // Update() validates before it modifies anything except in its final
+    // step, so a single update is already all-or-nothing.
+    Update(fMean, fCovariance, jacobian, observation, variance);
+  }
+
+  void KAlignFilter::UpdateIndependentMeasurements(
+    const std::vector<std::vector<double>>& jacobians,
+    const std::vector<double>& observations,
+    const std::vector<double>& variances)
+  {
+    if (jacobians.size() != observations.size() ||
+        variances.size() != observations.size())
+      throw std::invalid_argument("Alignment measurement batch sizes differ");
+    std::vector<double> mean(fMean);
+    std::vector<std::vector<double>> covariance(fCovariance);
+    for (std::size_t k = 0; k < observations.size(); ++k)
+      Update(mean, covariance, jacobians[k], observations[k], variances[k]);
+    fMean.swap(mean);
+    fCovariance.swap(covariance);
+  }
+
+  void KAlignFilter::Update(
+    std::vector<double>& mean,
+    std::vector<std::vector<double>>& covariance,
+    const std::vector<double>& jacobian,
+    double observation,
+    double variance)
+  {
+    const std::size_t n = mean.size();
     if (jacobian.size() != n)
       throw std::invalid_argument("Alignment measurement Jacobian has the wrong dimension");
     if (!IsFinite(observation) || !IsFinite(variance) || !(variance > 0.0))
@@ -81,9 +109,9 @@ namespace alignment {
     double innovation = observation;
     double innovationVariance = variance;
     for (std::size_t i = 0; i < n; ++i) {
-      innovation -= jacobian[i] * fMean[i];
+      innovation -= jacobian[i] * mean[i];
       for (std::size_t j = 0; j < n; ++j)
-        covarianceTimesJacobian[i] += fCovariance[i][j] * jacobian[j];
+        covarianceTimesJacobian[i] += covariance[i][j] * jacobian[j];
     }
     for (std::size_t i = 0; i < n; ++i)
       innovationVariance += jacobian[i] * covarianceTimesJacobian[i];
@@ -91,10 +119,8 @@ namespace alignment {
       throw std::runtime_error("Alignment innovation variance is not positive and finite");
 
     std::vector<double> gain(n);
-    for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t i = 0; i < n; ++i)
       gain[i] = covarianceTimesJacobian[i] / innovationVariance;
-      fMean[i] += gain[i] * innovation;
-    }
 
     std::vector<std::vector<double>> updatedCovariance(
       n, std::vector<double>(n, 0.0));
@@ -103,7 +129,7 @@ namespace alignment {
         // Algebraically expand the scalar Joseph update to avoid cubic work
         // in the number of alignment parameters.
         updatedCovariance[i][j] =
-          fCovariance[i][j] -
+          covariance[i][j] -
           gain[i] * covarianceTimesJacobian[j] -
           covarianceTimesJacobian[i] * gain[j] +
           innovationVariance * gain[i] * gain[j];
@@ -117,7 +143,10 @@ namespace alignment {
         updatedCovariance[i][j] = symmetric;
         updatedCovariance[j][i] = symmetric;
       }
-    fCovariance.swap(updatedCovariance);
+    // Commit only after every allocation and check has succeeded.
+    for (std::size_t i = 0; i < n; ++i)
+      mean[i] += gain[i] * innovation;
+    covariance.swap(updatedCovariance);
   }
 
 } // namespace alignment

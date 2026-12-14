@@ -50,7 +50,6 @@
 #include "DetGeoMap/service/DetGeoMapService.h"
 #include "Geometry/service/GeometryService.h"
 #include "KalmanReco/KLSMeasurement.h"
-#include "KalmanReco/KResidual.h"
 #include "KalmanReco/KTracker.h"
 #include "MagneticField/service/MagneticFieldService.h"
 #include "RecoBase/LineSegment.h"
@@ -174,7 +173,7 @@ namespace emph {
     , fBeamMomentum(pset.get<double>("BeamMomentum", -1.))
     , fBeamMomentumSigma(pset.get<double>("BeamMomentumSigma", 0.))
     , fRefineIterations(pset.get<int>("RefineIterations", 2))
-    , fMinMeasurements(pset.get<int>("MinMeasurements", 8))
+    , fMinMeasurements(0)
     , fMaxChi2PerNdof(pset.get<double>("MaxChi2PerNdof", 10.))
     , fMaxInnovationPull(pset.get<double>("MaxInnovationPull", 10.))
     , fTargetZ(0.)
@@ -203,14 +202,23 @@ namespace emph {
       throw std::invalid_argument(
         "KalmanAlign: BeamMomentum must be finite and BeamMomentumSigma must "
         "be positive and finite when BeamMomentum is set");
+    // Read as int and check before converting: a negative value would
+    // otherwise wrap to a huge size_t and reject every track.
+    const int minMeasurements = pset.get<int>("MinMeasurements", 8);
+    if (minMeasurements < 0)
+      throw std::invalid_argument("KalmanAlign: MinMeasurements must be >= 0");
+    fMinMeasurements = static_cast<size_t>(minMeasurements);
     if (fChargeSign < -1 || fChargeSign > 1)
       throw std::invalid_argument("KalmanAlign: ChargeSign must be -1, 0, or 1");
-    if (fChargeSign && (!(fInitialMomentum > 0.) ||
-                        !std::isfinite(fInitialMomentum) ||
-                        !(fSeedSigmaLogQop > 0.) ||
-                        !std::isfinite(fSeedSigmaLogQop)))
+    // InitialMomentum sets the q/p linearization point for every charge
+    // mode when BeamMomentum is not given, so it is always checked.
+    if (!(fInitialMomentum > 0.) || !std::isfinite(fInitialMomentum))
       throw std::invalid_argument(
-        "KalmanAlign: InitialMomentum and SeedSigmaLogQop must be positive and finite");
+        "KalmanAlign: InitialMomentum must be positive and finite");
+    if (fChargeSign &&
+        (!(fSeedSigmaLogQop > 0.) || !std::isfinite(fSeedSigmaLogQop)))
+      throw std::invalid_argument(
+        "KalmanAlign: SeedSigmaLogQop must be positive and finite");
 
     fTracker.SetVerbosity(fVerbosity);
     fTracker.SetChargeSign(fChargeSign);
@@ -382,9 +390,10 @@ namespace emph {
       if (!fTracker.RunSmoother()) return false;
       const auto& smoothed = fTracker.GetSmoothedStates();
       if (smoothed.empty()) return false;
-      initial.SetPar(2, smoothed.front().GetPar()[2]);
-      initial.SetPar(3, smoothed.front().GetPar()[3]);
-      initial.SetPar(4, smoothed.front().GetPar()[4]);
+      // Re-linearize all five components (position included) about the
+      // smoothed state at the seed z.
+      KStateVec refined = smoothed.front().GetPar();
+      initial.SetPar(refined);
     }
     return true;
   }
@@ -400,26 +409,9 @@ namespace emph {
       return false;
     }
 
-    std::vector<kalman::KResidual> residuals;
-    const auto chi2ndof = fTracker.CalculateChi2FromSmoothedStates(residuals);
-//    std::cout << "chi2/ndof = " << chi2ndof.first << " / " << chi2ndof.second
-//              << "= " << chi2ndof.first / chi2ndof.second << std::endl;
-    if (chi2ndof.second <= 0 || !std::isfinite(chi2ndof.first) || chi2ndof.first < 0.) {
-      ++fSelectionCounts["invalid_chi2"];
-      return false;
-    }
-    const double trackChi2 = chi2ndof.first / chi2ndof.second;
     std::set<alignment::SensorKey> sensors;
     for (const auto& m : measurements)
       sensors.insert({m.SSDStation(), m.SSDPlane(), m.SSDSensor()});
-    if (!fDiagnosticTree && trackChi2 > fMaxChi2PerNdof) {
-      ++fSelectionCounts["chi2_rejected"];
-      for (const auto& sensor : sensors) {
-        ++fSensorSelection[sensor].eligible;
-        ++fSensorSelection[sensor].chi2Rejected;
-      }
-      return false;
-    }
 
     const auto smoothed = fTracker.GetSmoothedStates();
     if (smoothed.size() != measurements.size() + 1) {
@@ -511,6 +503,16 @@ namespace emph {
       ++fSelectionCounts["invalid_innovation"];
       return false;
     }
+    // Track chi2/ndof from the same final-pass innovations that feed the
+    // alignment filter and the pull cut. With a diffuse seed their sum is the
+    // full track-fit chi2; ndof is the number of measurements minus the five
+    // track parameters, plus one when the external momentum prior is used.
+    const int ndof = static_cast<int>(nu.size()) - 5 + (fBeamMomentum > 0. ? 1 : 0);
+    if (ndof <= 0) {
+      ++fSelectionCounts["invalid_chi2"];
+      return false;
+    }
+    const double trackChi2 = chi2 / ndof;
     if (fDiagnosticTree) {
       ++fSelectionCounts["valid"];
       fDiagnosticChi2 = trackChi2;
@@ -528,14 +530,22 @@ namespace emph {
       return true;
     }
     for (const auto& sensor : sensors) ++fSensorSelection[sensor].eligible;
+    if (trackChi2 > fMaxChi2PerNdof) {
+      ++fSelectionCounts["chi2_rejected"];
+      for (const auto& sensor : sensors) ++fSensorSelection[sensor].chi2Rejected;
+      return false;
+    }
     if (maxPull > fMaxInnovationPull) {
       ++fSelectionCounts["pull_rejected"];
       for (const auto& sensor : sensors) ++fSensorSelection[sensor].pullRejected;
       return false;
     }
     // E[-nu] = J * alpha, with alpha the correction to the current geometry.
-    for (size_t i = 0; i < nu.size(); ++i)
-      fFilter->UpdateIndependentMeasurement(jac[i], -nu[i], var[i]);
+    // All innovations of the track go in as one transaction, so an exception
+    // part-way through cannot leave a partially applied track in the filter.
+    std::vector<double> observations(nu.size());
+    for (size_t i = 0; i < nu.size(); ++i) observations[i] = -nu[i];
+    fFilter->UpdateIndependentMeasurements(jac, observations, var);
 
     for (size_t i = 0; i < nu.size(); ++i) {
       const alignment::SensorKey key{measurements[i].SSDStation(),
@@ -612,9 +622,11 @@ namespace emph {
       par[1] = point.Y() + ty * (seedZ - point.Z());
       par[2] = tx;
       par[3] = ty;
-      par[4] = fChargeSign
-        ? -std::log(fBeamMomentum > 0. ? fBeamMomentum : fInitialMomentum)
-        : 0.2;
+      // Linearization point for q/p: the beam (or initial) momentum. With
+      // ChargeSign 0 the sign is not known here; +1/p is used and the refining
+      // fit (q/p sigma 0.1 c/GeV) is free to flip it.
+      const double p0 = fBeamMomentum > 0. ? fBeamMomentum : fInitialMomentum;
+      par[4] = fChargeSign ? -std::log(p0) : 1. / p0;
       seed.SetPar(par);
       seed.SetZ(seedZ);
       haveSeed = true;

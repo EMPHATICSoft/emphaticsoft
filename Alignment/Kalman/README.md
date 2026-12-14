@@ -247,8 +247,11 @@ By default the driver runs a **cut diagnostic pass** after the optional profile
 step and before alignment. Supply `--final-chi2` and `--final-pull`: the
 values above are examples, not calibrated recommendations. The diagnostic uses
 the same input, starting geometry, field offset and track settings as iteration
-1. It evaluates smoothed-track chi-square/ndof and the maximum absolute
-innovation pull per track before applying either cut. It does not update or
+1. It evaluates the track chi-square/ndof and the maximum absolute
+innovation pull per track before applying either cut. Both come from the
+final-pass forward innovations (the same ones that update the alignment):
+chi-square is the sum of squared innovation pulls, and ndof is the number of
+measurements minus 5 (minus 4 when the `BeamMomentum` prior is used). It does not update or
 write alignment constants. `cutdiagnostic_*/tracks.txt` and the ROOT
 `CutDiagnostics` tree contain the paired pre-cut values and sensor IDs;
 `cut_report.txt` lists track counts and initial per-sensor acceptance.
@@ -274,8 +277,9 @@ and preserve the cuts in the job FHiCL and `-e` overrides.
 
 The acceptance target does not certify track quality or eliminate selection
 bias. Inspect the distribution and per-sensor counts and validate the final
-cuts with simulated and representative data. The smoothed-track chi-square is
-a selection statistic and is not necessarily calibrated as chi-square/ndof.
+cuts with simulated and representative data. The track chi-square is a
+selection statistic; it is calibrated as chi-square/ndof only to the extent
+that the measurement errors and material model are.
 
 Each iteration writes its own `art.log`, FHiCL, constants file, summary, and
 ROOT output under `kalmanalign_work/iterNN/`. The driver feeds the output
