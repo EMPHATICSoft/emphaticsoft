@@ -335,8 +335,16 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
 	used_track = rec->ring.arich[0].used_track;
 	hrring->Fill(rec->ring.arich[0].radius);
 
-	theta = TMath::ACos(sectrk.momTrgt.Unit().Dot(rec->vtxs.vtx[0].beamtrk.momTrgt.Unit()));
-
+	std::cout << rec->vtxs.vtx[0].beamtrk.sgmnts.size() << std::endl;
+	auto& bseg = rec->vtxs.vtx[0].beamtrk.sgmnt[0];   // mom is filled for segments
+/*	
+	TVector3 pb(bseg.mom.X(), bseg.mom.Y(), bseg.mom.Z());
+	pb.Print();
+	TVector3 ps(sectrk.momTrgt.X(), sectrk.momTrgt.Y(), sectrk.momTrgt.Z());
+	ps.Print();
+	if (pb.Mag2() <= 0 || ps.Mag2() <= 0) continue;
+	theta = TMath::ATan2(pb.Cross(ps).Mag(), pb.Dot(ps));  
+*/
 	if(isMC) {
 	if(sectrk.truth.size() != 1)continue;
 	hPzRes->Fill(sectrk.truth[0].mom.Z(), pz);
@@ -346,7 +354,7 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
         hPZ_mc->Fill(pz);	
 	hRvsP->Fill(pz,rec->ring.arich[0].radius);
 
-	std::cout << Form("r %f, failure %f", rec->ring.arich[0].radius, rec->ring.arich[0].failure_mode) << std::endl;
+	//std::cout << Form("r %f, failure %f", rec->ring.arich[0].radius, rec->ring.arich[0].failure_mode) << std::endl;
 	p = pz; r = rec->ring.arich[0].radius; 
 //	std::cout << "P pion from ring " << ring.P_pion << std::endl;
 //	std::cout << "P kaon  from ring " <<  ring.P_kaon << std::endl;

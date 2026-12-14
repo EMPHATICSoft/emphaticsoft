@@ -11,6 +11,8 @@
 #include "RecoBase/Track.h"
 //#include "StandardRecord/SRTrackSegment.h"
 #include "StandardRecord/SRBaseDefs.h"
+#include <map>
+#include <unordered_map>
 //#include "RecoBase/ArichID.h"
 
 namespace caf
@@ -55,7 +57,10 @@ namespace caf
                isOk = false;
            }
          }
-	 if (abs(ssdHitMap[id]->PId()) == 11) isOk = false; // Don't include electrons/delta rays or positrons
+	 // Guard the lookup: operator[] default-inserts a nullptr for a missing
+	 // key and the deref below would then be on null -- and the insertion
+	 // also poisons the map, so a later segment with the same id "finds" it.
+	 if (isOk && abs(ssdHitMap[id]->PId()) == 11) isOk = false; // drop electrons/delta rays
          if (isOk) {
            auto ssdhit = ssdHitMap[id];
            truth.pos.SetXYZ(ssdhit->X(),ssdhit->Y(),ssdhit->Z());
@@ -95,9 +100,67 @@ namespace caf
 
   //---------------------------------
 
+  // Majority vote over the G4 track ids of the SSD hits this track used.
+  //
+  // The legacy secTrk.truth takes the FIRST line segment that matches a true
+  // hit within +/-1 strip and stops -- one hit, no track-id consistency check,
+  // so a neighbouring particle's hit is accepted silently. A vote over all of
+  // the track's segments gives one answer plus a purity, so an ambiguous match
+  // shows up as a low number instead of a confident wrong pdg.
+  caf::SRTruthMatch VertexFiller::MatchTrack(rb::Track& track,
+                                             const std::vector<sim::SSDHit>& truehitv) const
+  {
+    caf::SRTruthMatch m;
+    if (truehitv.empty()) return m;
+
+    std::unordered_map<int,const sim::SSDHit*> ssdHitMap;
+    std::map<int,int> totalHits;          // true hits per G4 track, for completeness
+    for (const auto& h : truehitv) {
+      int id = h.Station()*100000 + h.Plane()*10000 + h.Sensor()*1000 + h.Strip();
+      ssdHitMap[id] = &h;
+      ++totalHits[h.TrackID()];
+    }
+
+    std::map<int,int> votes;
+    int nUsed = 0;
+    for (size_t i = 0; i < track.NSSDLineSegments(); ++i) {
+      auto lseg = track.GetSSDLineSegment(i);
+      int id = lseg->SSDStation()*100000 + lseg->SSDPlane()*10000
+             + lseg->SSDSensor()*1000   + lseg->SSDStrip();
+      // same +/-1 strip tolerance as the legacy matcher, but every hit votes
+      auto it = ssdHitMap.find(id);
+      if (it == ssdHitMap.end()) it = ssdHitMap.find(id + 1);
+      if (it == ssdHitMap.end()) it = ssdHitMap.find(id - 1);
+      if (it == ssdHitMap.end()) continue;
+      ++votes[it->second->TrackID()];
+      ++nUsed;
+    }
+    if (nUsed == 0) return m;
+
+    int best = 0, bestId = -1;
+    for (const auto& v : votes) {
+      if (v.second > best) { best = v.second; bestId = v.first; }
+    }
+    if (bestId < 0) return m;
+
+    m.trackId = bestId;
+    m.nhit    = nUsed;
+    m.purity  = (float)best / (float)nUsed;
+    m.completeness = totalHits[bestId] > 0
+                     ? (float)best / (float)totalHits[bestId] : -1.;
+    // pdg comes from any true hit of that particle
+    for (const auto& h : truehitv) {
+      if (h.TrackID() == bestId) { m.pdg = h.PId(); break; }
+    }
+    return m;
+  }
+
+  //---------------------------------
+
   caf::SRSecondaryTrack VertexFiller::GetSecondaryTrack(rb::Track& track, const std::vector<sim::SSDHit>& truehitv, rb::ArichID& arichid)
   {
     caf::SRSecondaryTrack secTrk = track;
+    secTrk.truthmatch = MatchTrack(track, truehitv);
     
     //Inserting ARICH informations in track 
     secTrk.arich.trackID = arichid.trackID;
@@ -146,7 +209,9 @@ namespace caf
                 isOk = false;
             }
           }
-          if (abs(ssdHitMap[id]->PId()) == 11) isOk = false; // Don't include electrons/delta rays or positrons
+          // See the guard note in GetBeamTrack: unguarded this derefs nullptr
+          // and poisons ssdHitMap for any later segment with the same id.
+          if (isOk && abs(ssdHitMap[id]->PId()) == 11) isOk = false; // drop electrons/delta rays
           if (isOk) {
             auto ssdhit = ssdHitMap[id];
             truth.pos.SetXYZ(ssdhit->X(),ssdhit->Y(),ssdhit->Z());
