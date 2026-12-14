@@ -198,3 +198,38 @@ BOOST_AUTO_TEST_CASE(KalmanInnovationsWithProcessNoiseMatchBatchCovariance)
   }
   BOOST_CHECK(std::abs(batchCovariance[0][1]) > 1.e-5);
 }
+
+BOOST_AUTO_TEST_CASE(BatchUpdateMatchesSequentialAndIsAllOrNothing)
+{
+  const Vector priorMean{0.1, -0.2};
+  const Matrix priorCovariance{{4.0, 0.5}, {0.5, 2.0}};
+  const Matrix jacobians{{1.0, 0.0}, {0.3, 1.0}, {1.0, -1.0}};
+  const Vector observations{0.4, -0.1, 0.25};
+  const Vector variances{0.01, 0.02, 0.015};
+
+  emph::alignment::KAlignFilter sequential(priorMean, priorCovariance);
+  for (std::size_t k = 0; k < observations.size(); ++k)
+    sequential.UpdateIndependentMeasurement(
+      jacobians[k], observations[k], variances[k]);
+
+  emph::alignment::KAlignFilter batch(priorMean, priorCovariance);
+  batch.UpdateIndependentMeasurements(jacobians, observations, variances);
+  for (std::size_t i = 0; i < 2; ++i) {
+    BOOST_CHECK_SMALL(batch.GetMean()[i] - sequential.GetMean()[i], 1.e-14);
+    for (std::size_t j = 0; j < 2; ++j)
+      BOOST_CHECK_SMALL(batch.GetCovariance()[i][j] -
+                        sequential.GetCovariance()[i][j], 1.e-14);
+  }
+
+  // A bad observation after valid ones must leave the filter untouched.
+  emph::alignment::KAlignFilter failing(priorMean, priorCovariance);
+  const Vector badVariances{0.01, 0.02, -1.0};
+  BOOST_CHECK_THROW(
+    failing.UpdateIndependentMeasurements(jacobians, observations, badVariances),
+    std::invalid_argument);
+  for (std::size_t i = 0; i < 2; ++i) {
+    BOOST_CHECK_EQUAL(failing.GetMean()[i], priorMean[i]);
+    for (std::size_t j = 0; j < 2; ++j)
+      BOOST_CHECK_EQUAL(failing.GetCovariance()[i][j], priorCovariance[i][j]);
+  }
+}

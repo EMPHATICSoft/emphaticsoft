@@ -835,7 +835,7 @@ KMeas KTracker::GetMeasurementPrediction(KState& state, KLSMeasurement& meas)
     // Sort measurements by z (same as in RunForwardFilter)
     std::vector<size_t> meas_indices(fMeasurements.size());
     for (size_t i = 0; i < fMeasurements.size(); i++) meas_indices[i] = i;
-    std::sort(meas_indices.begin(), meas_indices.end(),
+    std::stable_sort(meas_indices.begin(), meas_indices.end(),
               [this](size_t a, size_t b) {
                   return fMeasurements[a].GetZ() < fMeasurements[b].GetZ();
               });
