@@ -149,6 +149,10 @@ if ( defined $nstation )
 @SSD_station = (0, 0, 1, 1, 0, 2, 2, 3); # type of stations
 @SSD_station_shift = (0, 287.04, 511.77, 628.22, 864.18, 1171.02, 1503.45, 1782.32); 
 @SSD_mount_shift = (0, 0, 0, 10, 0, 10, 0, 0, 35.69, 0, 35.70, 0); # stations 5/6 second mount (u) at the downstream bracket face: survey Req 8601 (DocDB 1586) SDD3/SDD4 UP -> DN 35.69 / 35.70 mm along the beam; stations 2/3 not surveyed (10 = design) 
+# Stations 2/3 ("rotate") are not surveyed. Their u sensor (layer 0) sits on its own mount on the far (upstream) face of a
+# bracket as deep as the surveyed station 5/6 brackets, so u - x is the same as in stations 5/6: 35.70 - 10 mm upstream
+# of the design position on mount 0. Per station, z of the u mount relative to mount 0; 0 = no separate u mount.
+@SSD_umount_shift = (0, 0, -25.70, -25.70, 0, 0, 0, 0);
 @SSD_shift = ([0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [-18.23, 0], [18.23, 0], [0, -18.23], [0, 18.23], [12.92, -12.92], [-12.92, 12.92], [-18.23, 0], [18.23, 0], [0, -18.23], [0, 18.23], [12.92, -12.92], [-12.92, 12.92], [-18.23, 0], [18.23, 0], [0, -18.23], [0, 19.23]); # shift (x, y)
 #@SSD_shift = ([0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [-19.23, 0], [19.23, 0], [0, -19.23], [0, 19.23], [13.62, -13.62], [-13.62, 13.62], [-19.23, 0], [19.23, 0], [0, -19.23], [0, 19.23], [13.62, -13.62], [-13.62, 13.62], [-19.23, 0], [19.23, 0], [0, -19.23], [0, 19.23]); # shift (x, y)
 #@SSD_mount_rotation = ([0, 0], [0, 0], [0,0], [0,0], [0,0], [0,0], [0,0], [0,0], [0,0], [0,0], [0,0], [0,0]); #pitch (x), yaw(y); measured by survey; for only 4 stations, #0, #1, #4, #5, in degrees
@@ -404,12 +408,18 @@ print DEF <<EOF;
 EOF
 			$imount++;
 		 }
+		if ($SSD_umount_shift[$i] != 0) {
+print DEF <<EOF;
+	<position name="ssdmount_@{[ $i ]}_u_pos" x="0" y="0" z="$SSD_umount_shift[$i]+0.5*mount_thick" unit="mm" />
+EOF
+		}
 	 }
 
 print DEF <<EOF;
 
 	<position name="ssd_USMylarWindow_pos" x="0" y="0" z="-1*Mylar_shift" unit="mm" />
 	<position name="ssd_DSMylarWindow_pos" x="0" y="0" z="Mylar_shift" unit="mm"/>
+	<position name="ssd_rotate_USMylarWindow_pos" x="0" y="0" z="-1*(Mylar_shift+10)" unit="mm" />
 
 	<position name="ssd_mount_u1_pos" x="70" y="0" z="0" unit="mm"/>
 	<rotation name="ssd_mount_u1_rot" y="-90" unit="deg"/>
@@ -421,7 +431,7 @@ print DEF <<EOF;
 	<position name="ssd_mount_out_pos1" z="0.5*mount_thick" unit="mm" />
 	<position name="ssd_mount_out_pos2" z="-0.5*mount_thick" unit="mm" />
 
-    <quantity name="ssdStationrotateLength" value="50" unit="mm" />
+    <quantity name="ssdStationrotateLength" value="70" unit="mm" />
 	<quantity name="ssdStationrotateWidth" value="300" unit="mm" />
 	<quantity name="ssdStationrotateHeight" value="300" unit="mm" />
 	<quantity name="ssdStationdouble3plLength" value="100" unit="mm" />
@@ -1240,6 +1250,33 @@ EOF
 		$imount = 0;
 		for($i = 0; $i < $nSSD_station; ++$i){
 			$ilayer = 0;
+			if ($SSD_umount_shift[$i] != 0) {
+				# u sensor (layer 0) alone on its own mount
+				print DET <<EOF;
+	<volume name="ssd_mount_enclosure_@{[ $i ]}_u_vol">
+		<materialref ref="Air"/>
+		<solidref ref="ssd_mount_enclosure_box"/>
+EOF
+				for($k = 0; $k < $SSD_par[$SSD_station[$i]]; ++$k){
+					print DET <<EOF;
+		<physvol name="ssdsensor_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_phys">
+			<volumeref ref="ssdsensor_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_vol"/>
+			<positionref ref="ssdsensor_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_pos"/>
+			<rotationref ref="ssdsensor_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_rot"/>
+		 </physvol>
+
+		 <physvol name="ssd_bkpln_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_phys">
+			<volumeref ref="ssd_bkpln_vol"/>
+			<positionref ref="ssd_bkpln_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_pos"/>
+			<rotationref ref="ssdsensor_@{[ $i ]}_@{[ $ilayer ]}_@{[ $k ]}_rot"/>
+		 </physvol>
+EOF
+				}
+				++$ilayer;
+				print DET <<EOF;
+	 </volume>
+EOF
+			}
 			for($j = 0; $j < $SSD_mount[ $SSD_station[ $i ] ]; ++$j){
 				print DET <<EOF;
 	<volume name="ssd_mount_enclosure_@{[ $i ]}_@{[ $j ]}_vol">
@@ -1247,7 +1284,7 @@ EOF
 		<solidref ref="ssd_mount_enclosure_box"/>
 EOF
 				if ($j ==0) {
-					$nlayer = 2;
+					$nlayer = ($SSD_umount_shift[$i] != 0) ? 1 : 2;
 				}
 				else {
 					$nlayer = 1;
@@ -1287,7 +1324,7 @@ EOF
 		 <solidref ref="ssdStation@{[ $station_type[$SSD_station[$i]] ]}_box"/>
 		 <physvol name="ssd@{[ $station_type[$SSD_station[$i]] ]}@{[ $i ]}_USMylarWindow_phys">
 			<volumeref ref="ssd@{[ $station_type[$SSD_station[$i]] ]}_MylarWindow_vol"/>
-			<positionref ref="ssd_USMylarWindow_pos"/>
+			<positionref ref="@{[ $SSD_umount_shift[$i] != 0 ? "ssd_rotate_USMylarWindow_pos" : "ssd_USMylarWindow_pos" ]}"/>
 		 </physvol>
 		 <physvol name="ssd@{[ $station_type[$SSD_station[$i]] ]}@{[ $i ]}_DSMylarWindow_phys">
 			<volumeref ref="ssd@{[ $station_type[$SSD_station[$i]] ]}_MylarWindow_vol"/>
@@ -1295,6 +1332,14 @@ EOF
 		 </physvol>
 
 EOF
+			if ($SSD_umount_shift[$i] != 0) {
+					print DET <<EOF;
+		 <physvol name="ssd_mount_enclosure_@{[ $i ]}_u_phys">
+			<volumeref ref="ssd_mount_enclosure_@{[ $i ]}_u_vol"/>
+			<positionref ref="ssdmount_@{[ $i ]}_u_pos"/>
+		 </physvol>
+EOF
+			}
 			for($j = 0; $j < $SSD_mount[$SSD_station[$i]]; ++$j){
 					print DET <<EOF;
 		 <physvol name="ssd_mount_enclosure_@{[ $i ]}_@{[ $j ]}_phys">

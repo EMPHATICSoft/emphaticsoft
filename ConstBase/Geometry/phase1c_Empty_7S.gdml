@@ -209,12 +209,14 @@
 	<position name="ssdmount_local_2_1_pos" x="0" y="0" z="0" unit="mm"/>
 	<position name="ssdmount_2_1_pos" x="0" y="0" z="10+0.5*mount_thick" unit="mm" />
 	<rotation name="ssdmount_2_1_rot" x="0" y="0" unit="deg"/>
+	<position name="ssdmount_2_u_pos" x="0" y="0" z="-25.7+0.5*mount_thick" unit="mm" />
 	<position name="ssdmount_local_3_0_pos" x="0" y="0" z="0" unit="mm"/>
 	<position name="ssdmount_3_0_pos" x="0" y="0" z="0+0.5*mount_thick" unit="mm" />
 	<rotation name="ssdmount_3_0_rot" x="0" y="0" unit="deg"/>
 	<position name="ssdmount_local_3_1_pos" x="0" y="0" z="0" unit="mm"/>
 	<position name="ssdmount_3_1_pos" x="0" y="0" z="10+0.5*mount_thick" unit="mm" />
 	<rotation name="ssdmount_3_1_rot" x="0" y="0" unit="deg"/>
+	<position name="ssdmount_3_u_pos" x="0" y="0" z="-25.7+0.5*mount_thick" unit="mm" />
 	<position name="ssdmount_local_4_0_pos" x="0" y="0" z="0" unit="mm"/>
 	<position name="ssdmount_4_0_pos" x="0" y="0" z="0+0.5*mount_thick" unit="mm" />
 	<rotation name="ssdmount_4_0_rot" x="0" y="0" unit="deg"/>
@@ -233,6 +235,7 @@
 
 	<position name="ssd_USMylarWindow_pos" x="0" y="0" z="-1*Mylar_shift" unit="mm" />
 	<position name="ssd_DSMylarWindow_pos" x="0" y="0" z="Mylar_shift" unit="mm"/>
+	<position name="ssd_rotate_USMylarWindow_pos" x="0" y="0" z="-1*(Mylar_shift+10)" unit="mm" />
 
 	<position name="ssd_mount_u1_pos" x="70" y="0" z="0" unit="mm"/>
 	<rotation name="ssd_mount_u1_rot" y="-90" unit="deg"/>
@@ -244,7 +247,7 @@
 	<position name="ssd_mount_out_pos1" z="0.5*mount_thick" unit="mm" />
 	<position name="ssd_mount_out_pos2" z="-0.5*mount_thick" unit="mm" />
 
-    <quantity name="ssdStationrotateLength" value="50" unit="mm" />
+    <quantity name="ssdStationrotateLength" value="70" unit="mm" />
 	<quantity name="ssdStationrotateWidth" value="300" unit="mm" />
 	<quantity name="ssdStationrotateHeight" value="300" unit="mm" />
 	<quantity name="ssdStationdouble3plLength" value="100" unit="mm" />
@@ -67714,7 +67717,7 @@ values="202.14067278287462 12.054573032169143
 			<positionref ref="ssdmount_local_1_0_pos"/>
 		 </physvol-->
 	 </volume>
-	<volume name="ssd_mount_enclosure_2_0_vol">
+	<volume name="ssd_mount_enclosure_2_u_vol">
 		<materialref ref="Air"/>
 		<solidref ref="ssd_mount_enclosure_box"/>
 		<physvol name="ssdsensor_2_0_0_phys">
@@ -67728,6 +67731,10 @@ values="202.14067278287462 12.054573032169143
 			<positionref ref="ssd_bkpln_2_0_0_pos"/>
 			<rotationref ref="ssdsensor_2_0_0_rot"/>
 		 </physvol>
+	 </volume>
+	<volume name="ssd_mount_enclosure_2_0_vol">
+		<materialref ref="Air"/>
+		<solidref ref="ssd_mount_enclosure_box"/>
 		<physvol name="ssdsensor_2_1_0_phys">
 			<volumeref ref="ssdsensor_2_1_0_vol"/>
 			<positionref ref="ssdsensor_2_1_0_pos"/>
@@ -67763,7 +67770,7 @@ values="202.14067278287462 12.054573032169143
 			<positionref ref="ssdmount_local_2_1_pos"/>
 		 </physvol-->
 	 </volume>
-	<volume name="ssd_mount_enclosure_3_0_vol">
+	<volume name="ssd_mount_enclosure_3_u_vol">
 		<materialref ref="Air"/>
 		<solidref ref="ssd_mount_enclosure_box"/>
 		<physvol name="ssdsensor_3_0_0_phys">
@@ -67777,6 +67784,10 @@ values="202.14067278287462 12.054573032169143
 			<positionref ref="ssd_bkpln_3_0_0_pos"/>
 			<rotationref ref="ssdsensor_3_0_0_rot"/>
 		 </physvol>
+	 </volume>
+	<volume name="ssd_mount_enclosure_3_0_vol">
+		<materialref ref="Air"/>
+		<solidref ref="ssd_mount_enclosure_box"/>
 		<physvol name="ssdsensor_3_1_0_phys">
 			<volumeref ref="ssdsensor_3_1_0_vol"/>
 			<positionref ref="ssdsensor_3_1_0_pos"/>
@@ -68047,13 +68058,17 @@ values="202.14067278287462 12.054573032169143
 		 <solidref ref="ssdStationrotate_box"/>
 		 <physvol name="ssdrotate2_USMylarWindow_phys">
 			<volumeref ref="ssdrotate_MylarWindow_vol"/>
-			<positionref ref="ssd_USMylarWindow_pos"/>
+			<positionref ref="ssd_rotate_USMylarWindow_pos"/>
 		 </physvol>
 		 <physvol name="ssdrotate2_DSMylarWindow_phys">
 			<volumeref ref="ssdrotate_MylarWindow_vol"/>
 			<positionref ref="ssd_DSMylarWindow_pos"/>
 		 </physvol>
 
+		 <physvol name="ssd_mount_enclosure_2_u_phys">
+			<volumeref ref="ssd_mount_enclosure_2_u_vol"/>
+			<positionref ref="ssdmount_2_u_pos"/>
+		 </physvol>
 		 <physvol name="ssd_mount_enclosure_2_0_phys">
 			<volumeref ref="ssd_mount_enclosure_2_0_vol"/>
 			<positionref ref="ssdmount_2_0_pos"/>
@@ -68069,13 +68084,17 @@ values="202.14067278287462 12.054573032169143
 		 <solidref ref="ssdStationrotate_box"/>
 		 <physvol name="ssdrotate3_USMylarWindow_phys">
 			<volumeref ref="ssdrotate_MylarWindow_vol"/>
-			<positionref ref="ssd_USMylarWindow_pos"/>
+			<positionref ref="ssd_rotate_USMylarWindow_pos"/>
 		 </physvol>
 		 <physvol name="ssdrotate3_DSMylarWindow_phys">
 			<volumeref ref="ssdrotate_MylarWindow_vol"/>
 			<positionref ref="ssd_DSMylarWindow_pos"/>
 		 </physvol>
 
+		 <physvol name="ssd_mount_enclosure_3_u_phys">
+			<volumeref ref="ssd_mount_enclosure_3_u_vol"/>
+			<positionref ref="ssdmount_3_u_pos"/>
+		 </physvol>
 		 <physvol name="ssd_mount_enclosure_3_0_phys">
 			<volumeref ref="ssd_mount_enclosure_3_0_vol"/>
 			<positionref ref="ssdmount_3_0_pos"/>
