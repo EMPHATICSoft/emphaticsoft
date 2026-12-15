@@ -1,0 +1,72 @@
+# Phase 1b SSD alignment job for emphaticsoft v07.04 (atonce.sh runs "art -c prod_reco_caf_job.fcl" every pass).
+# v07.04.00 removed this file (the data job is now prod_reco_caf_job_data.fcl). This one follows that data job and keeps
+# the module list of the Phase 1b alignment job used with v07.01: SSD clusters, track segments, vertices, single tracks,
+# the alignment module (writes the Mille file m004.bin) and the CAF maker; no ARICH, Cherenkov or Kalman modules.
+# Two settings differ from the v07.04 data job: singletrackalignment runs, and the alignment service is ON (v07.04 has
+# data_align.IsDisabled: true, which would reconstruct every pass with the nominal geometry, ignoring the constants).
+
+#include "Services.fcl"
+
+#include "CAFMaker.fcl"
+
+#include "FillDataQuality.fcl"
+#include "SpillInfo.fcl"
+#include "MakeSSDClusters.fcl"
+#include "MakeTrackSegments.fcl"
+#include "MakeSingleTracks.fcl"
+#include "SingleTrackAlignment.fcl"
+#include "MakePrimaryVertex.fcl"
+
+#include "SSDBadChannel.fcl"
+
+process_name: CAF
+
+services:
+{
+  # Load the service that manages root files for histograms.
+  TFileService: { fileName: "%ifb_reco_cafmaker_hist.root" closeFileFast: false }
+  scheduler: { wantSummary: false }
+  TimeTracker: {}
+  @table::data_services
+
+  SSDBadChannelService: @local::standard_ssdbadchannel
+
+  IFBeam:{}
+}
+
+# apply each pass's alignment constants (SSDAlign_1b.txt, see RunHistory.fcl)
+services.AlignService.IsDisabled: false
+
+#Start each new event with an empty event.
+source:
+{
+  module_type: RootInput
+  maxEvents:   -1
+}
+
+physics:
+{
+  producers:
+  {
+    dataqual:     @local::standard_dataqual
+    spillinfo:    @local::standard_spillinfo
+    clust:        @local::standard_ssdclust
+    cafmaker:     @local::data_cafmaker
+
+    maketracksegments: @local::standard_maketracksegments
+    makesingletracks: @local::standard_makesingletracks
+    singletrackalignment: @local::standard_singletrackalignment
+    makeprimaryvertex: @local::standard_makeprimaryvertex
+  }
+
+  analyzers:{}
+
+  makecaf:   [
+               dataqual, spillinfo, clust,
+               maketracksegments, makeprimaryvertex,
+               makesingletracks, singletrackalignment,
+               cafmaker
+             ]
+
+}
+physics.producers.clust.FillTTree: false

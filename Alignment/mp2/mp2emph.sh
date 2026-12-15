@@ -45,14 +45,15 @@ while IFS=' ' read -r label par c3 c4 c5 c6; do
     sensor="0"
   fi
 
-  if [ ${label: -1} -eq 1 ]; then 
-    dx=$(awk "BEGIN { print -1. * $par }")
+  # fixed-point output: addalign.sh adds these with bc, which cannot read 1e-05 notation
+  if [ ${label: -1} -eq 1 ]; then
+    dx=$(awk "BEGIN { printf \"%.10f\", -1. * $par }")
     c=$((c+1))
   elif [ ${label: -1} -eq 2 ]; then
-    dy=$(awk "BEGIN { print 1. * $par }")
+    dy=$(awk "BEGIN { printf \"%.10f\", 1. * $par }")
     c=$((c+1))
   elif [ ${label: -1} -eq 3 ]; then
-    dz=$par
+    dz=$(awk "BEGIN { printf \"%.10f\", $par }")
     c=$((c+1))
   else 
     dphi=$(awk -v var1=$par 'BEGIN { printf "%.10f\n", 180/3.14159265359*var1 }')
