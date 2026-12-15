@@ -209,8 +209,8 @@
 	<position name="ssdsensor_7_1_0_pos" x="0" y="-18.23" z="(1-0.5)*ssdD0_thick+(1-0.5)*mount_thick+(1-1)*ssd_bkpln_thick+0" unit="mm"/>
 	<position name="ssd_bkpln_7_1_0_pos" x="0" y="-18.23" z="1*ssdD0_thick+(1-0.5)*mount_thick+(1-0.5)*ssd_bkpln_thick+0" unit="mm" />
 	<rotation name="ssdsensor_7_1_0_rot" x="180.0*1" y="0" z="0" unit="deg"/>
-	<position name="ssdsensor_7_1_1_pos" x="0" y="19.23" z="(1-0.5)*ssdD0_thick+(1-0.5)*mount_thick+(1-1)*ssd_bkpln_thick+0" unit="mm"/>
-	<position name="ssd_bkpln_7_1_1_pos" x="0" y="19.23" z="1*ssdD0_thick+(1-0.5)*mount_thick+(1-0.5)*ssd_bkpln_thick+0" unit="mm" />
+	<position name="ssdsensor_7_1_1_pos" x="0" y="18.23" z="(1-0.5)*ssdD0_thick+(1-0.5)*mount_thick+(1-1)*ssd_bkpln_thick+0" unit="mm"/>
+	<position name="ssd_bkpln_7_1_1_pos" x="0" y="18.23" z="1*ssdD0_thick+(1-0.5)*mount_thick+(1-0.5)*ssd_bkpln_thick+0" unit="mm" />
 	<rotation name="ssdsensor_7_1_1_rot" x="180.0*1" y="0" z="180" unit="deg"/>
 	<position name="ssdmount_local_0_0_pos" x="0" y="0" z="0" unit="mm"/>
 	<position name="ssdmount_0_0_pos" x="0" y="0" z="0+0.5*mount_thick" unit="mm" />
