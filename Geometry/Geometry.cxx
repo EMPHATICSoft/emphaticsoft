@@ -452,7 +452,6 @@ Plane::Plane() :
       fAerogelDS->SetRefractiveIdx(refidx2_vec.begin()->second * 100);
       fAerogelDS->SetThickness(aero1_b->GetDZ());          
 
-      delete refidx1_matrix; delete refidx2_matrix;
      }	
 
 
