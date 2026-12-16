@@ -38,7 +38,8 @@ for file in $(cat ${subrunList}); do
 		tmpFiles="${tmpFiles} ${jobFcl}"
 		printf '#include "prod_reco_align_kalman_job.fcl"\nphysics.producers.singletrackalignmentKalman.MilleName: "%s"\n' \
 			"${milleName}" > "${jobFcl}"
-		( nice -n 20 art -c "$(pwd)/${jobFcl}" $file | tee "${subrun}.log" ) &
+		# art's exit code goes to <subrun>.rc: through the pipe, $? would be tee's (no pipefail in dash)
+		( { nice -n 20 art -c "$(pwd)/${jobFcl}" $file 2>&1; echo $? > "${subrun}.rc"; } | tee "${subrun}.log" ) &
 		jobPids="${jobPids} $!"
 	fi
 	# Start the next job as soon as a worker slot frees up
@@ -46,6 +47,19 @@ for file in $(cat ${subrunList}); do
 done
 # Wait for the last batch of mille jobs before running pede
 wait
+
+# Stop before pede if any art job failed: its mille file is missing or cut short.
+# The failed mille files are removed so that a rerun makes them again.
+failed=""
+for rcFile in *.rc; do
+	[ -e "${rcFile}" ] || continue
+	[ "$(cat "${rcFile}")" = "0" ] || failed="${failed} ${rcFile%.rc}"
+done
+if [ -n "${failed}" ]; then
+	for subrun in ${failed}; do rm -f "m${subrun}.bin"; done
+	echo "art failed for subrun(s)${failed} (see <subrun>.log). Exiting"
+	exit 1
+fi
 
 # Add the finished mille files to the pede steering file
 for milleFile in m*.bin; do
