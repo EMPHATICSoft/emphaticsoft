@@ -14,7 +14,6 @@
 #include "MakeTrackSegments.fcl"
 #include "MakeSingleTracks.fcl"
 #include "SingleTrackKalmanReco.fcl"
-#include "SingleTrackAlignmentKalman.fcl"
 #include "MakePrimaryVertex.fcl"
 
 #include "SSDBadChannel.fcl"
@@ -59,7 +58,6 @@ physics:
     maketracksegments: @local::standard_maketracksegments
     makesingletracks: @local::standard_makesingletracks
 #    singletrackalignment: @local::standard_singletrackalignment
-    singletrackalignmentKalman: @local::standard_singletrackalignmentKalman
     makeprimaryvertex: @local::standard_makeprimaryvertex
     singletrackKalman: @local::standard_singletrackKalman
     primaryvertexKalman: @local::kalman_makeprimaryvertex
@@ -73,7 +71,6 @@ physics:
                maketracksegments, makesingletracks, makeprimaryvertex, 
                singletrackKalman, primaryvertexKalman,
               # arichring, arichreco, singletrackalignment,
-               singletrackalignmentKalman,
                adcreco, backovreco, gasckovreco,
                cafmaker
              ]

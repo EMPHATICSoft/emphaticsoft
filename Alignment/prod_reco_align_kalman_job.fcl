@@ -1,3 +1,5 @@
+# Alignment module definition (prolog) first: the production data fcl does not define it
+#include "SingleTrackAlignmentKalman.fcl"
 #include "prod_reco_caf_job_data.fcl"
 
 # Kalman SSD alignment only: run reco up to track segments and write mille
