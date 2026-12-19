@@ -49,10 +49,10 @@ void AnaRobertSimple(std::string fname)
   TH2F* hClustersVsPlane = new TH2F("hClustersVsPlane","hClustersVsPlane",21,0,21,50,0,50);
   TH1F* hClustersNotSel = new TH1F("hClustersNotSel","hClustersNotSel",50,0,50);
   TH2F* hClustersVsPlaneNotSel = new TH2F("hClustersVsPlaneNotSel","hClustersVsPlaneNotSel",21,0,21,50,0,50);
-  TH1F* hNSigTruth = new TH1F("hNSigTruth","hNSigTruth",180,0.,0.018);
-  TH1F* hNSigSelTruth = new TH1F("hNSigSelTruth","hNSigSelTruth",180,0.,0.018);
-  TH1F* hNSelReco = new TH1F("hNSelReco","hNSelReco",180,0.,0.018);
-  TH1F* hNSelSigReco = new TH1F("hNSelSigReco","hNSelSigReco",180,0.,0.018);
+  TH1F* hNSigTruth = new TH1F("hNSigTruth","hNSigTruth",24,0.,0.018);
+  TH1F* hNSigSelTruth = new TH1F("hNSigSelTruth","hNSigSelTruth",24,0.,0.018);
+  TH1F* hNSelReco = new TH1F("hNSelReco","hNSelReco",24,0.,0.018);
+  TH1F* hNSelSigReco = new TH1F("hNSelSigReco","hNSelSigReco",24,0.,0.018);
 
   TH1F* hRecoScattering = new TH1F("hRecoScattering","hRecoScattering",18,0.,0.018);
   TH1F* hRecoScatteringXZ = new TH1F("hRecoScatteringXZ","hRecoScatteringXZ",100,-0.005,0.005);
@@ -70,7 +70,7 @@ void AnaRobertSimple(std::string fname)
   TH1F* hP2Theta2Truth = new TH1F("hP2Theta2Truth","hP2Theta2Truth",60,0.,0.15);
   TH1F* hCrossSection = new TH1F("hCrossSection","hCrossSection",60,0.,0.15);
   TH1F* hCrossSectionTruth = new TH1F("hCrossSectionTruth","hCrossSectionTruth",60,0.,0.15);
-  TH1F* hCrossSectionScat = new TH1F("hCrossSectionScat","hCrossSectionScat",18,0.,0.018);
+  TH1F* hCrossSectionScat = new TH1F("hCrossSectionScat","hCrossSectionScat",24,0.,0.018);
   TH1F* hTrk0dXdZ = new TH1F("hTrk0dXdZ","hTrk0dXdZ",100,-0.005,0.005);
   TH1F* hTrk0dYdZ = new TH1F("hTrk0dYdZ","hTrk0dYdZ",100,0.005,0.015);
   //TH1F* hTrk0dYdZ = new TH1F("hTrk0dYdZ","hTrk0dYdZ",100,-0.005,0.005);
@@ -104,10 +104,20 @@ void AnaRobertSimple(std::string fname)
   TH1F* hResY20 = new TH1F("hResY20","hResY20",100,-1,1);
   TH1F* hResX32 = new TH1F("hResX32","hResX32",100,-1,1);
   TH1F* hResY32 = new TH1F("hResY32","hResY32",100,-1,1);
+  TH1F* hRecoPz =  new TH1F("hRecoPz","hRecoPz",1000,0,400);
+  TH1F* hRecoPtot =  new TH1F("hRecoPtot","hRecoPtot",1000,0,400);
+
+  TH2F* hLowMom = new TH2F("hLowMom","hLowMom",1000,0,400,100,0,0.05);
+  TH2F* hLowMomZoom = new TH2F("hLowMomZoom","hLowMomZoom",1000,0,400,100,0,0.015);
+  TH2F* hLowMomX = new TH2F("hLowMomX","hLowMomX",1000,0,400,100,-0.005,0.005);
+  TH2F* hLowMomY = new TH2F("hLowMomY","hLowMomY",1000,0,400,100,-0.005,0.015);
 
   int nsig = 0;
   int nsigsel = 0;
   int dontcare = 0;
+  int n6 = 0;
+  int badt3_extrasp = 0;
+  int badt3_goodsig = 0;
   std::map<std::pair<int, int>, int> clustMap;
 
   caf::StandardRecord* rec = 0;
@@ -140,6 +150,33 @@ void AnaRobertSimple(std::string fname)
     //std::cout<<"Entry "<<i<<std::endl;
     chain_evts->GetEntry(i);
 
+/*
+    int tnts1=0; int tnts2=0; int tnts3=0;
+    int tnts2sp2=0; int tnts2sp3=0;
+    int tnts3sp2=0; int tnts3sp3=0;
+    bool tmakets2 = false;
+    bool tmakets3 = false;
+
+for (auto t : rec->sgmnts.seg){
+      if (t.region == rb::Region::kRegion2){
+        if (t.nspacepoints == 2) tnts2sp2++;
+        if (t.nspacepoints == 3) tnts2sp3++;
+      }
+      if (t.region == rb::Region::kRegion3){
+        if (t.nspacepoints == 2) tnts3sp2++;
+        if (t.nspacepoints == 3) tnts3sp3++;
+      }
+    }
+    if (tnts1 == 1 &&
+       ((tnts2 == 1 || tnts2 == 4) && tnts2sp2 != 4)) tmakets2 = true;
+    if (tmakets2 && (tnts3 == 1 || tnts3 == 4) && tnts3sp2 != 4) tmakets3 = true;
+
+     if (tmakets2) std::cout<<"tnts3sp3 = "<<tnts3sp3<<std::endl;
+      if (tmakets2 && tnts3sp3 == 2){
+         badt3_extrasp++;
+        if (IsSig(rec->truth)) badt3_goodsig++;
+      }
+*/
     clustMap.clear();
 
     // Select 70% of data entries not already used for alignment
@@ -355,6 +392,40 @@ void AnaRobertSimple(std::string fname)
 
         hClustersVsPlaneNotSel->Fill(p,i.second);
 
+/*
+    int nts1=0; int nts2=0; int nts3=0;
+    int nts2sp2=0; int nts2sp3=0;
+    int nts3sp2=0; int nts3sp3=0;
+    bool makets2 = false;
+    bool makets3 = false;
+
+    for (auto t : rec->sgmnts.seg){
+      if (t.region == rb::Region::kRegion1) nts1++;
+      if (t.region == rb::Region::kRegion2) nts2++;
+      if (t.region == rb::Region::kRegion3) nts3++;
+    }
+
+    int t2 = 0;
+    int t3 = 0;
+    for (auto t : rec->sgmnts.seg){
+      if (t.region == rb::Region::kRegion2){
+        if (t.nspacepoints == 2) nts2sp2++;
+        if (t.nspacepoints == 3) nts2sp3++;
+        t2 = t.nspacepoints;
+      }
+      if (t.region == rb::Region::kRegion3){
+        if (t.nspacepoints == 2) nts3sp2++;
+        if (t.nspacepoints == 3) nts3sp3++;
+	t3 = t.nspacepoints;
+      }
+    }
+    if (nts1 == 1 &&
+       ((nts2 == 1 || nts2 == 4) && nts2sp2 != 4)) makets2 = true;
+    if (makets2 && (nts3 == 1 || nts3 == 4) && nts3sp2 != 4) makets3 = true;
+
+    //if (makets2 && (!makets3)){ n6++; std::cout<<"t2, t3 = "<<t2<<", "<<t3<<std::endl; }
+*/
+
       }
     }
     else {
@@ -521,6 +592,21 @@ void AnaRobertSimple(std::string fname)
         double trueBendingSig= TMath::ACos(truep2sig.Unit().Dot(truep3sig.Unit()));
 	double angleDiffB = recoBend - trueBendingSig;	
 	hBendAngleRes->Fill(angleDiffB);
+
+	// Momentum
+	hRecoPz->Fill(p1.Z());
+        hRecoPtot->Fill(p1.R());
+
+      double xz = trk1.mom.X()/trk1.mom.Z();
+      double yz = trk1.mom.Y()/trk1.mom.Z();
+      double polar = sqrt(xz*xz+yz*yz);
+//      std::cout<<"dx/dz = "<<xz<<" and dy/dz = "<<yz<<std::endl;
+
+      hLowMom->Fill(trk1.mom.R(),polar);
+      hLowMomZoom->Fill(trk1.mom.R(),polar);
+      hLowMomX->Fill(trk1.mom.R(),xz);
+      hLowMomY->Fill(trk1.mom.R(),yz);
+
 	
       } // IsSel
     } // IsSig
@@ -569,9 +655,35 @@ void AnaRobertSimple(std::string fname)
         if (t.nspacepoints == 3) nts3sp3++;
       }
     }
+//    if (nts1 == 1 &&
+//       ((nts2 == 1 || nts2 == 4) && nts2sp2 != 4)) makets2 = true;
+//    if (makets2 && (nts3 == 1 || nts3 == 4) && nts3sp2 != 4) makets3 = true;
+
+    // loop through space points
+    // if there is an extra space point in 5 6 7, try IsSig()
     if (nts1 == 1 &&
-       ((nts2 == 1 || nts2 == 4) && nts2sp2 != 4)) makets2 = true;
-    if (makets2 && (nts3 == 1 || nts3 == 4) && nts3sp2 != 4) makets3 = true;
+    (nts2 == 1 || nts2 == 4)) makets2 = true;
+    int ds = 0;
+    if (makets2){
+      if (nts3 == 7){
+//      for (auto s : rec->spcpts.sp){
+
+//        if (s.station >= 5) ds++;
+//      }
+ //     if (ds == 4){
+//std::cout<<"nts3 = "<<nts3<<std::endl;
+        if (IsSig(rec->truth)) badt3_goodsig++;
+      }
+    } 
+
+    //if (!IsSel(rec->vtxs.vtx)){
+	//std::cout<<"nts3sp3 = "<<nts3sp3<<std::endl;
+//     if (makets2) std::cout<<"nts3sp3 = "<<nts3sp3<<std::endl;
+//      if (makets2 && nts3sp3 == 2){
+//	 badt3_extrasp++;
+//	if (IsSig(rec->truth)) badt3_goodsig++;
+//      }
+    //}
 
     std::vector<caf::SRTrackSegment> tsvcut;
     if (nts1 == 1){
@@ -632,13 +744,13 @@ void AnaRobertSimple(std::string fname)
   // Efficiency
   TH1F *hEff = (TH1F*)hNSigSelTruth->Clone("hEff");
   hEff->Divide(hNSigTruth);
-  hEff->SetTitle("Efficiency; Scattering Angle (rad); hNSigSelTruth / hNSigTruth");
+  hEff->SetTitle("Efficiency; Scattering Angle [rad]; Efficiency");
   hEff->Write();
 
   // Purity
   TH1F *hPur = (TH1F*)hNSelSigReco->Clone("hPur");
   hPur->Divide(hNSelReco);
-  hPur->SetTitle("Purity; Scattering Angle (rad); hNSelSigReco /hNSelReco ");
+  hPur->SetTitle("Purity; Scattering Angle [rad]; Purity");
   hPur->Write();
 
   hNSigTruth->Write();
@@ -705,10 +817,10 @@ void AnaRobertSimple(std::string fname)
   hRecoScatteringYZ->SetTitle("Scattering Angle YZ Distribution; Scattering Angle [rad]; # Events");
   hRecoScatteringYZ->Write();
 
-  hScatResXZ->SetTitle("Scattering Angle XZ Resolution; Scattering Angle [rad]; # Events");
+  hScatResXZ->SetTitle("#theta_{xz} Resolution; #theta_{xz,true} - #theta_{xz,reco} [rad]; Number of Events");
   hScatResXZ->Write();
 
-  hScatResYZ->SetTitle("Scattering Angle YZ Resolution; Scattering Angle [rad]; # Events");
+  hScatResYZ->SetTitle("#theta_{yz} Resolution; #theta_{yz,true} - #theta_{yz,reco} [rad]; Number of Events");
   hScatResYZ->Write();
 
   hScatResYZvsXZ->SetTitle("Scattering Angle YZ Resolution vs Scattering Angle XZ Resolution; Scattering Angle [rad]; Scattering Angle [rad]");
@@ -766,18 +878,17 @@ void AnaRobertSimple(std::string fname)
   //hScatteringAngleResolution4->Write();
   hScatteringAngleResolutionATan2->Write();
 
-  hScatteringAngleMigrationMatrix->SetTitle("Scattering Angle Migration Matrix; True (rad); Reco (rad)");
+  hScatteringAngleMigrationMatrix->SetTitle("Scattering Angle Migration Matrix; True [rad]; Reco [rad]");
   hScatteringAngleMigrationMatrix->Write();
 
   for (int i=1; i<hScatteringAngleMigrationMatrix->GetNbinsX(); i++){
     double diag = hScatteringAngleMigrationMatrix->GetBinContent(i, i);
-    std::cout<<"diag = "<<diag<<std::endl;
     for (int j=1; j<hScatteringAngleMigrationMatrix->GetNbinsY(); j++){
       double content = hScatteringAngleMigrationMatrix->GetBinContent(i,j);
-      //std::cout<<"bin content = "<<hScatteringAngleMigrationMatrix->GetBinContent(i,j)<<std::endl;
       if (content != 0 && diag != 0) hMigrationMatrixRelative->SetBinContent(i,j,content/diag);
     }
   }
+  hMigrationMatrixRelative->SetTitle("Migration Matrix; #theta_{reco} [rad]; #theta_{true} [rad]"); //is this right?
   hMigrationMatrixRelative->Write();
 
   hRecoTS1XY->Write();
@@ -798,8 +909,46 @@ void AnaRobertSimple(std::string fname)
   hRecoBeamAnglePxPz->Write();
   hRecoBeamAnglePyPz->Write();
 
+  hRecoPz->Write();
+  hRecoPtot->Write();
+
+  hLowMom->Write();
+  hLowMomZoom->Write();
+  hLowMomX->Write();
+  hLowMomY->Write();
+
   std::cout<<"Nsig = "<<nsig<<std::endl;
   std::cout<<"Nsigsel = "<<nsigsel<<std::endl;
+
+  std::cout<<"Number of events with >2 tracks downstream: "<<n6<<std::endl;
+
+  std::cout<<"Number of events with one extra space point (OESP): "<<badt3_extrasp<<std::endl;
+  std::cout<<"Number of events with OESP but good signal: "<<badt3_goodsig<<std::endl;
+
+  TCanvas *mc2 = new TCanvas("mc2","My canvas", 1200, 800);
+  hScatteringAngleResolution2->SetStats(0);
+  hScatteringAngleResolution2->Draw();
+  mc2->SaveAs("scat_res.png");
+
+  hMigrationMatrixRelative->SetStats(0);
+  hMigrationMatrixRelative->Draw("COLZ");
+  mc2->SaveAs("migration_matrix_relative.png");
+
+  hScatResXZ->SetStats(0);
+  hScatResXZ->Draw();
+  mc2->SaveAs("scat_res_xz.png");
+
+  hScatResYZ->SetStats(0);
+  hScatResYZ->Draw();
+  mc2->SaveAs("scat_res_yz.png");
+
+  hEff->SetStats(0);
+  hEff->Draw();
+  mc2->SaveAs("eff.png");
+
+  hPur->SetStats(0);
+  hPur->Draw();
+  mc2->SaveAs("pur.png");
 
   //std::cout<<"Two or more clusters but after the target = "<<dontcare<<std::endl;
 
@@ -957,7 +1106,20 @@ bool IsSig(caf::SRTruth& truth)
 bool IsSel(std::vector<caf::SRVertex> vtx)
 {
   bool sigsel = false;
-  if (vtx.size() == 1 && vtx[0].nsectrk == 1) sigsel = true;
+//  if (vtx.size() == 1 && vtx[0].nsectrk == 1) sigsel = true;
+
+  // if track momenta > 80 GeV/c
+  //if (sigsel == true){
+  //vtx.sectrk[0].mom.Z();
+  if (vtx.size() == 1 && vtx[0].nsectrk == 1){
+    double mom = vtx[0].sectrk[0].mom.Z();
+    //mom -= mom*0.05;
+    //if (mom >= 80){
+//    if (vtx[0].sectrk[0].mom.Z() >= 80){
+      sigsel = true;
+    //}
+  } 
+
   return sigsel;
 }
 Double_t DoubleGaus(Double_t *x, Double_t *par)
