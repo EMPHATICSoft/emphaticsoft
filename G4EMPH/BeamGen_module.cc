@@ -78,6 +78,8 @@ namespace emph {
     double      fYsigma;
     double      fPmean;
     double      fPsigma;
+    double      fPMin;
+    double      fPMax;
     double      fPXmax;
     double      fPXmin;
     double      fPYmax;
@@ -108,6 +110,7 @@ namespace emph {
 
     TH1D* fXHist1D;
     std::map<int, TH3D*> fSlicedHists;
+    double fZref; // cm; template reference plane (S0 space point). Sliced mode projects from here to Zstart
     std::unique_ptr<TRandom3> fRand;
     
   };
@@ -142,6 +145,7 @@ namespace emph {
   {
     fUseRunHistory = ps.get<bool>("UseRunHistory","false");
     fZstart        = ps.get<double>("Zstart", -200.); //cm 
+    fZref          = ps.get<double>("Zref", 0.); //cm; only used in Sliced mode
     fPZDist        = ps.get<std::string>("pzDist","Gauss");
     fXYDistSource  = ps.get<std::string>("xyDistSource","Gauss");
     fXYHistFile    = ps.get<std::string>("xyHistFile","");
@@ -193,27 +197,28 @@ namespace emph {
     if (fUseRunHistory) {
       art::ServiceHandle<runhist::RunHistoryService> rhs;
       if (fabs(rhs->RunHist()->BeamMom()) > 0) {
-	      fPmean = rhs->RunHist()->BeamMom();
-	      // ensure that 120 GeV/c particles are always protons.
-	      if (fPhaseSpaceSource != "Sliced" && fabs(fPmean-120.)<5) {
-	        mf::LogInfo("BeamGen") << "Found " << fPmean << " GeV/c from the runs database.  Overriding beam settings to use Gaussian profiles.";
-	        fPsigma = 0.01*fPmean;
-	        fXYHist = 0;
-	        fPXYHist = 0;
-	        fXYDistSource = "";
-	        fPXYDistSource = "";
-	        fPID = kProton;
-	        fMass = TDatabasePDG::Instance()->GetParticle(fPID)->Mass();
-	      }
+        fPmean = rhs->RunHist()->BeamMom();
+      // ensure that 120 GeV/c particles are always protons.
+      // Not in Sliced mode: the template already carries the measured beam.
+      if (fPhaseSpaceSource != "Sliced" && fabs(fPmean-120.)<5) {
+        mf::LogInfo("BeamGen") << "Found " << fPmean << " GeV/c from the runs database.  Overriding beam settings to use Gaussian profiles.";
+        fPsigma = 0.01*fPmean;
+        fXYHist = 0;
+        fPXYHist = 0;
+        fXYDistSource = "";
+        fPXYDistSource = "";
+        fPID = kProton;
+        fMass = TDatabasePDG::Instance()->GetParticle(fPID)->Mass();
       }
     }
+  }
+	  GetSlicedHists(runNum);
 
-	  GetSlicedHists(run.id().run());
   }
 
   /***************************************************************************/
 
-// Implementation of slicing method 
+// Implementation of slicing method
 
   void BeamGen::GetSlicedHists(int runNum)
   {
@@ -299,7 +304,6 @@ namespace emph {
     }
     mf::LogInfo("BeamGen") << "Loaded " << fSlicedHists.size() << " 3D histogram slices.";
   }
-
 
   /***************************************************************************/
 
@@ -421,10 +425,10 @@ namespace emph {
     double pmag = 0;
     if(fPZDist == "Gauss")pmag = TMath::Abs(fRand->Gaus(fPmean,fPsigma));
     else if(fPZDist == "flat" || fPZDist == "uniform") pmag = TMath::Abs(fRand->Uniform(fPmean - fPsigma,fPmean+fPsigma));
-    else std::cout << Form("Unrecognized distribution %s, available Gauss or flat/uniform", fPZDist.c_str()) << std::endl;  
+    else std::cout << Form("Unrecognized distribution %s, available Gauss or flat/uniform", fPZDist.c_str()) << std::endl; 
     
-    //    std::cout << "Using dist " << fPZDist << " beam mag " << pmag << std::endl; 
-    
+//    std::cout << "Using dist " << fPZDist << " beam mag " << pmag << std::endl; 
+
     double pb[3];
     double x = 0., y = 0., pxpz = 0., pypz = 0.;
 
@@ -438,11 +442,16 @@ namespace emph {
         x_bin = fXHist1D->FindBin(x);
 
         auto it = fSlicedHists.find(x_bin);
-        if (it != fSlicedHists.end() && it->second->GetEntries() > 0) {
+        if (it != fSlicedHists.end() && it->second->Integral() > 0) {
           it->second->GetRandom3(y, pypz, pxpz);
           break;
         }       
       }
+
+      // template is measured at Zref (S0); project back to Zstart so the
+      // particle arrives at S0 where it was measured
+      x += (fZstart - fZref) * pxpz;
+      y += (fZstart - fZref) * pypz;
 
       pos[0] = x;
       pos[1] = y;

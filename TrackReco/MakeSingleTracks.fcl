@@ -8,9 +8,9 @@ standard_makesingletracks:
   CheckTrackSeg:     true
   TrkSegLabel:       "maketracksegments" 
   ShortOn:           true
-  PBeamTmp:          120               # Change beam momentum here --> make more sophisticated later
+  PBeamTmp:          30                # Change beam momentum here --> make more sophisticated later (run 1274: 30 GeV/c)
 				     # SpillInfo for data, RunHistory if application
-  LessStrict:        true
+  LessStrict:        false
 }
 
 END_PROLOG

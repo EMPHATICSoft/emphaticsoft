@@ -28,6 +28,7 @@ namespace caf
     Atom<string> ARingLabel        {Name("ARingLabel")};
     Atom<string> BACkovHitLabel    {Name("BACkovHitLabel")};
     Atom<string> DataQualLabel     {Name("DataQualLabel")};
+    Atom<string> SyncQualLabel     {Name("SyncQualLabel"), Comment("time-sync record of each spill (RawDataUnpacker SyncQuality); empty: not read"), "raw:TimeSync"};
     Atom<string> GasCkovHitLabel   {Name("GasCkovHitLabel")};
     Atom<string> LineSegLabel      {Name("LineSegLabel")};    
     Atom<string> SpacePointLabel   {Name("SpacePointLabel")}; 
@@ -36,6 +37,8 @@ namespace caf
     Atom<string> SSDRawLabel       {Name("SSDRawLabel")};
     Atom<string> TrackLabel        {Name("TrackLabel")}; 
     Atom<string> VertexLabel       {Name("VertexLabel")}; 
+    Atom<string> KTrackLabel       {Name("KTrackLabel")}; 
+    Atom<string> KVertexLabel      {Name("KVertexLabel")}; 
     Atom<string> ArichIDLabel	   {Name("ArichIDLabel")};
     Atom<string> TrackSegmentLabel {Name("TrackSegmentLabel")};
     Atom<bool>   GetMCTruth        {Name("GetMCTruth")};

@@ -19,7 +19,8 @@ namespace caf
     gcp6(0.), gcp6iFix(0.),
     tbccdi(0.), tbccdo(0.),
     mt6ca1(0.), mt6ca2(0.), mt6ca3(0.),
-    spillstatus(-5), ismc(false)
+    spillstatus(-5), ismc(false),
+    hassyncinfo(false), synccomplete(false), syncflags(0), notsynceddets(0), syncdegradeddets(0)
   {
   }
 

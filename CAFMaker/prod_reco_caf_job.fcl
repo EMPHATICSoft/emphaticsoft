@@ -1,16 +1,17 @@
+# Phase 1b SSD alignment job for emphaticsoft v07.04 (atonce.sh runs "art -c prod_reco_caf_job.fcl" every pass).
+# v07.04.00 removed this file (the data job is now prod_reco_caf_job_data.fcl). This one follows that data job and keeps
+# the module list of the Phase 1b alignment job used with v07.01: SSD clusters, track segments, vertices, single tracks,
+# the alignment module (writes the Mille file m004.bin) and the CAF maker; no ARICH, Cherenkov or Kalman modules.
+# Two settings differ from the v07.04 data job: singletrackalignment runs, and the alignment service is ON (v07.04 has
+# data_align.IsDisabled: true, which would reconstruct every pass with the nominal geometry, ignoring the constants).
+
 #include "Services.fcl"
 
 #include "CAFMaker.fcl"
 
 #include "FillDataQuality.fcl"
 #include "SpillInfo.fcl"
-#include "MakeArichCluster.fcl"
-#include "ARICHReco.fcl"
-#include "MakeRing.fcl"
 #include "MakeSSDClusters.fcl"
-#include "ADCReco.fcl"
-#include "BACkovHitReco.fcl"
-#include "GasCkovHitReco.fcl"
 #include "MakeTrackSegments.fcl"
 #include "MakeSingleTracks.fcl"
 #include "SingleTrackAlignment.fcl"
@@ -33,6 +34,9 @@ services:
   IFBeam:{}
 }
 
+# apply each pass's alignment constants (SSDAlign_1b.txt, see RunHistory.fcl)
+services.AlignService.IsDisabled: false
+
 #Start each new event with an empty event.
 source:
 {
@@ -46,13 +50,7 @@ physics:
   {
     dataqual:     @local::standard_dataqual
     spillinfo:    @local::standard_spillinfo
-    arichcluster: @local::standard_arich_cluster
-    arichreco:    @local::standard_arichreco
-    arichring:    @local::standard_arich_ring
     clust:        @local::standard_ssdclust
-    adcreco:      @local::standard_adcreco
-    backovreco:   @local::standard_backovhitreco
-    gasckovreco:  @local::standard_gasckovhitreco
     cafmaker:     @local::data_cafmaker
 
     maketracksegments: @local::standard_maketracksegments
@@ -64,9 +62,9 @@ physics:
   analyzers:{}
 
   makecaf:   [
-               dataqual, spillinfo, arichcluster, clust,
-               maketracksegments, makesingletracks, arichring, arichreco, makeprimaryvertex, #singletrackalignment,
-              # adcreco, backovreco, gasckovreco,
+               dataqual, spillinfo, clust,
+               maketracksegments, makeprimaryvertex,
+               makesingletracks, singletrackalignment,
                cafmaker
              ]
 

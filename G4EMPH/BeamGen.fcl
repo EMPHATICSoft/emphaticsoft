@@ -32,6 +32,10 @@ standard_beamgen:
   PMean:		     120.
   Psigma:		     1.e-3
 
+#parameters for a flat total momentum distribution
+  PMin:          118.
+  PMax:          121.
+  
 # parameters for flat distributions of beam slopes
   PXmax:		     0.1
   PXmin:		     -0.1
@@ -52,6 +56,7 @@ proton_sliced.particleType: "proton"
 proton_sliced.phaseSpaceSource: "Sliced"
 proton_sliced.Zstart: -3.0 
 proton_sliced.Psigma: 0.001 
+proton_sliced.Zref: 0.015 # cm; S0 space point z = 0.15 mm, where the template is measured
 proton_sliced.xHist1DFile: "/cvmfs/emphatic.opensciencegrid.org/beamProfiles/beam_profiles_master.root"
 proton_sliced.slicedHistsFile: "/cvmfs/emphatic.opensciencegrid.org/beamProfiles/beam_profiles_master.root"
 proton_sliced.xHist1DName: "hX_for_slicing"
@@ -98,6 +103,24 @@ proton120.PXmax: 1.e-5
 proton120.PXmin: -1.e-5 
 proton120.PYmax: 1.e-5
 proton120.PYmin: -1.e-5 
+
+uniform20pos: @local::standard_beamgen
+uniform20pos.particleType: "proton"
+uniform20pos.pzDist: "flat"
+uniform20pos.PMean: 10.
+uniform20pos.Psigma: 9.8
+uniform20pos.PMin: 0.5
+uniform20pos.PMax: 20.
+uniform20pos.xyDistSource: "flatxy"
+uniform20pos.pxyDistSource: "flatpxy"
+uniform20pos.Xmax: 2.
+uniform20pos.Xmin: -2. 
+uniform20pos.Ymax: 2.
+uniform20pos.Ymin: -2. 
+uniform20pos.PXmax: 1.e-4
+uniform20pos.PXmin: -1.e-4 
+uniform20pos.PYmax: 1.e-4
+uniform20pos.PYmin: -1.e-4 
 
 proton4: @local::standard_beamgen
 proton4.particleType: "proton"

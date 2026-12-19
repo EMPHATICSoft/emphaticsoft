@@ -37,7 +37,11 @@
 #include "TTree.h"
 #include "TString.h"
 #include "TF1.h"
+#include "TFitResult.h"
+#include "TFitResultPtr.h"
+#include "cetlib_except/exception.h"
 #include "TGraph.h"
+#include <unordered_set>
 #include "TVector.h"
 
 #include <iostream>
@@ -46,6 +50,8 @@
 #include <cmath>
 #include <iterator>
 #include <algorithm>
+#include <limits>
+#include <dirent.h>
 
 #include "TimeSync.h"
 
@@ -55,8 +61,12 @@ namespace {
   T const* readProduct(TTree& events, std::string const& branchName)
   {
     art::EDProduct* p = nullptr;
+    TBranch* branch = events.GetBranch(branchName.c_str());
+    if (!branch) return nullptr;
     events.SetBranchAddress(branchName.c_str(), &p);
-    events.GetEntry(0); // Read first entry in tree
+    // Read only this branch: TTree::GetEntry would also re-read the branches of earlier calls,
+    // whose addresses point at those calls' (gone) local pointers
+    branch->GetEntry(0);
 
     auto wrapped_product = dynamic_cast<art::Wrapper<T> const*>(p);
     if (!wrapped_product) {
@@ -79,6 +89,13 @@ namespace rawdata {
   Unpacker::Unpacker(fhicl::ParameterSet const& ps, art::ProductRegistryHelper& help, art::SourceHelper const& pm) :
     fSourceHelper(pm)
   {
+    // One art file (one spill) per job: the time sync, the event stack and previousFile/nextFile
+    // belong to that spill. A second file used to be skipped without a word.
+    auto fileNames = ps.get<std::vector<std::string> >("fileNames", {});
+    if (fileNames.size() > 1)
+      throw art::Exception(art::errors::Configuration)
+	<< "RawDataUnpacker: one input file per job (got " << fileNames.size() << "); run one job per subrun file\n";
+
     fDAQDataLabel = ps.get<std::string>("daqLabel","daq");
     fCreateArtEvents = ps.get<bool>("createArtEvents",true);
     fNumWaveFormPlots = ps.get<int>("numWaveFormPlots",100);
@@ -92,7 +109,41 @@ namespace rawdata {
     fReadTRB3Data = ps.get<bool>("readTRB3Data",false);
     fNFER = ps.get<int>("NFER",0); // Number of Front End Readouts: used for merging SSD data
     fBCOx = ps.get<double>("BCOx",151.1515152); // Scales SSD timestamps (related to clock freq of SSD)
-    fFirstSubRunHasExtraTrigger = ps.get<bool>("firstSubRunHasExtraTrigger",false);
+    fSeedTimeSync = ps.get<bool>("seedTimeSync",true); // seed TWCorr0/1 from inter-trigger gaps (see seedSync in TimeSync.h)
+    fSeedMinMatchFraction = ps.get<double>("seedMinMatchFraction",0.5); // a seed counts only if this fraction of the child's events match
+    fMinCoverage = ps.get<double>("minCoverage",0.5); // synced readout with entries in fewer of the grandfather's events: flag kLowCoverage (data not recorded)
+    fMinMatchFraction = ps.get<double>("minMatchFraction",0.2); // a board (or the SSDs) with fewer matched events after calibration is left out of the events
+    fGlobalSyncFallback = ps.get<bool>("globalSyncFallback",true); // seed failed: try the whole-stream histogram (globalSync in TimeSync.h)
+    fSSDFromRun = ps.get<bool>("SSDFromRun",false); // SSD file misnumbered (doesn't seed, empty or missing): take the spill's SSD events from the run's SSD files by time (seedTimeSync)
+    fMatchOnLine = ps.get<bool>("matchOnLine",true); // a seeded / fitted board is paired directly on its line, not by the windowed cross-correlation
+    // centring check (flag only): [SSD, CAEN/TRB3] limits in ns for the residual peak's distance from the line; [] = off
+    auto centring = ps.get<std::vector<double> >("centringCheckLimits",{150,25});
+    fCentringCheck = centring.size() == 2;
+    if(!centring.empty() && !fCentringCheck) throw cet::exception("RawDataUnpacker") << "centringCheckLimits must be [] or [SSD, board]";
+    fCentringLimitSSD = fCentringCheck ? centring[0] : 0; fCentringLimitBoard = fCentringCheck ? centring[1] : 0;
+    // event building: an entry joins a trigger's event when lo <= t_trigger - t_entry <= hi (ns, on the grandfather time)
+    auto ssdAttach = ps.get<std::vector<int64_t> >("ssdAttachWindow",{-350,200}); // SSD frames: late (negative) to early edge
+    if(ssdAttach.size() != 2 || ssdAttach[0] > ssdAttach[1]) throw cet::exception("RawDataUnpacker") << "ssdAttachWindow must be [low, high] with low <= high";
+    fSSDAttachLow = ssdAttach[0]; fSSDAttachHigh = ssdAttach[1];
+    auto ssdAligned = ps.get<std::vector<int64_t> >("ssdAlignedWindow",{-75,75}); // event time - SSD time inside: aligned; below: late shelf, above: early shelf (EventSync flags)
+    if(ssdAligned.size() != 2 || ssdAligned[0] > ssdAligned[1]) throw cet::exception("RawDataUnpacker") << "ssdAlignedWindow must be [low, high] with low <= high";
+    fSSDAlignedLow = ssdAligned[0]; fSSDAlignedHigh = ssdAligned[1];
+    fPrevEventTime = 0; fHavePrevEvent = false;
+    fEventFlagCounts.assign(16, 0); fEventSyncCount = 0; fEventMissingSSD = 0; fEventMissingAny = 0;
+    fBoardAttachWindow = ps.get<int64_t>("boardAttachWindow",50); // CAEN and TRB3: +-
+    fAmbiguousSSDDistance = ps.get<int64_t>("ambiguousSSDDistance",1000); // another trigger this close: the SSD frame's owner is not certain
+    fSSDSynced = true;
+    // neighbouring art files (same run, subrun -1 and +1) for misfiled TRB3 data; empty = not used
+    for (int fileOffset : {-1, +1}) {
+      std::string label = fileOffset < 0 ? "previous" : "next";
+      auto fileName = ps.get<std::string>(label + "File", "");
+      if (fReadTRB3Data && !fileName.empty())
+	fTRB3Neighbours.push_back({label, fileOffset, fileName});
+    }
+    help.reconstitutes<emph::dq::SyncQuality, art::InSubRun>("raw","TimeSync");
+    help.reconstitutes<emph::dq::EventSync, art::InEvent>("raw","TimeSync");
+    fLostDetectors = 0;
+    fPartialDetectors = 0;
     fMakeTDiffHistos = ps.get<bool>("makeTDiffHistos",false);
     fMakeTimeWalkHistos = ps.get<bool>("makeTimeWalkHistos",false);
 
@@ -121,8 +172,6 @@ namespace rawdata {
     fTimeOffset = 0;
 
     fEvtCount = 0;
-
-    fSSDEvtIdx = 0;
 
     fSpillTime = 0;
 
@@ -158,39 +207,153 @@ namespace rawdata {
 
   /***************************************************************************/
 
+  namespace {
+    // all SSD events of one merged SSD file, in file order (as createSSDDigits always read them); false if it can't be opened
+    bool readSSDFile(const std::string& fileName, std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > >& events)
+    {
+      std::ifstream ssdFile(fileName);
+      if (!ssdFile.is_open()) return false;
+      events.push_back(SSDUnpack::readSSDHitsFromFileStream(ssdFile,true));
+      while (!ssdFile.eof())
+	events.push_back(SSDUnpack::readSSDHitsFromFileStream(ssdFile,false));
+      return true;
+    }
+  }
+
   bool Unpacker::createSSDDigits()
   {
-    // make sure we can open SSD raw data files
     char fileName[256];
-    //    bool fSSDFilesOk = true;
-    //    for (int i=0; i<4; ++i) {
-    std::ifstream ssdFile;
     sprintf(fileName,"%sRun%d_%d.dat",fSSDFilePrefix.c_str(),fRun,fSubrun);
-    ssdFile.open(fileName);
-    if (!ssdFile.is_open()) {
-      //      fSSDFilesOk = false;
+    if (!readSSDFile(fileName, fSSDRawDigits)) {
       std::cerr << "Error: cannot open " << fileName << std::endl;
-      return false;
+      // misnumbered SSD files can leave a subrun without its own file: with SSDFromRun its SSD events come from the run's other files;
+      // no SSD file of the run there at all is a wrong SSDFilePrefix (or missing data), so stop as without SSDFromRun
+      if (!fSSDFromRun) return false;
+      if (runSSDFiles().empty()) {
+	std::cerr << "Error: no SSD file of run " << fRun << " under " << fSSDFilePrefix << " (SSDFromRun): check SSDFilePrefix" << std::endl;
+	return false;
+      }
+      std::cout << "SSD file missing: SSD events from the run's other SSD files (SSDFromRun)" << std::endl;
     }
-    //    std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > ssdDigvec;
-    //      fSSDRawDigits.push_back(ssdDigvec);
-    auto ssdDigs = SSDUnpack::readSSDHitsFromFileStream(ssdFile,true);
-    fSSDRawDigits.push_back(ssdDigs);
-    fSSDT0 = ssdDigs.first; // get time of first event
-    while (!ssdFile.eof()) {
-      ssdDigs = SSDUnpack::readSSDHitsFromFileStream(ssdFile,false);
-      fSSDRawDigits.push_back(ssdDigs);
-    }
-    if (fSSDRawDigits.size() > 1) {
-      fSSDT0 = fSSDRawDigits[1].first;
-      fSSDEvtIdx = 1;
-    }
-
     std::cout <<  "Found " << fSSDRawDigits.size() << " SSD events"
 	      << std::endl;
-
-    ssdFile.close();
     return true;
+  }
+
+  std::vector<std::pair<int, std::string> > Unpacker::runSSDFiles()
+  {
+    // SSDFilePrefix is "<dir>/" or "<dir>/<name start>"; the subrun's file is <prefix>Run<run>_<subrun>.dat
+    auto slash = fSSDFilePrefix.rfind('/');
+    std::string dirPart = slash == std::string::npos ? "" : fSSDFilePrefix.substr(0, slash + 1);
+    std::string base = slash == std::string::npos ? fSSDFilePrefix : fSSDFilePrefix.substr(slash + 1);
+    const std::string head = base + "Run" + std::to_string(fRun) + "_";
+    std::vector<std::pair<int, std::string> > files;
+    DIR* dir = opendir(dirPart.empty() ? "." : dirPart.c_str());
+    if (!dir) return files;
+    while (dirent* entry = readdir(dir)) {
+      std::string name = entry->d_name;
+      if (name.size() <= head.size() + 4 || name.compare(0, head.size(), head) != 0 || name.compare(name.size() - 4, 4, ".dat") != 0) continue;
+      std::string number = name.substr(head.size(), name.size() - head.size() - 4);
+      if (number.empty() || number.size() > 6 || number.find_first_not_of("0123456789") != std::string::npos) continue;
+      files.push_back({std::stoi(number), dirPart + name});
+    }
+    closedir(dir);
+    std::sort(files.begin(), files.end());
+    return files;
+  }
+
+  /***************************************************************************/
+
+  void Unpacker::readTRB3Containers(TTree& events,
+				    std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<std::vector<emph::rawdata::TRB3RawDigit> > >& digits,
+				    std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
+				    std::vector<artdaq::Fragment::fragment_id_t>& boards)
+  {
+    // TRB3 digits and timestamps per board from one art file's Events tree; boards in container order
+    std::unordered_map<artdaq::Fragment::fragment_id_t,artdaq::FragmentPtrs> TRB3ContainerFragments;
+    auto TRB3CFrag = readProduct<std::vector<artdaq::Fragment> >(events, "artdaq::Fragments_daq_ContainerTRB3_DAQEventBuilder.");
+    if (!TRB3CFrag) return;
+    for (const auto& cont : *TRB3CFrag) {
+      artdaq::ContainerFragment contf(cont);
+      if (contf.fragment_type() != ots::detail::FragmentType::TRB3) {
+	std::cout << "oh oh" << std::endl;
+	break;
+      }
+      for (size_t ifrag=0; ifrag < contf.block_count(); ++ifrag) {
+	TRB3ContainerFragments[cont.fragmentID()].emplace_back(std::move(contf[ifrag]));
+	if (std::find(boards.begin(),boards.end(),cont.fragmentID()) == boards.end())
+	  boards.push_back(cont.fragmentID());
+      }
+    }
+    std::cout << "TRB3 block count: " << TRB3CFrag->size()
+	      << std::endl;
+
+    for (auto& [cfragId, cfrags] : TRB3ContainerFragments) {
+      while (!cfrags.empty()) {
+	auto& cfrag = *(cfrags.front());
+	emphaticdaq::TRB3Fragment trb3frag(cfrag);
+	digits[cfragId].push_back(Unpack::GetTRB3RawDigitsFromFragment(trb3frag));
+	timestamps[cfragId].push_back(cfrag.timestamp());
+	cfrags.pop_front();
+      }
+      std::cout << "Made " << digits[cfragId].size()
+		<< " vectors of TRB3 digits for Frag Id "
+		<< cfragId << std::endl;
+    }
+  }
+
+  /***************************************************************************/
+
+  bool Unpacker::readNeighbourTRB3(size_t ineighbour)
+  {
+    auto& neighbour = fTRB3Neighbours[ineighbour];
+    if (neighbour.isRead) return !neighbour.boards.empty();
+    neighbour.isRead = true;
+    std::unique_ptr<TFile> input_file{TFile::Open(neighbour.fileName.c_str())};
+    if (!input_file || input_file->IsZombie()) {
+      std::cerr << "TRB3: cannot open " << neighbour.label << " file " << neighbour.fileName << std::endl;
+      return false;
+    }
+    std::unique_ptr<TTree> events{input_file->Get<TTree>("Events")};
+    if (!events) {
+      std::cerr << "TRB3: no Events tree in " << neighbour.label << " file " << neighbour.fileName << std::endl;
+      return false;
+    }
+    std::cout << "TRB3: reading the " << neighbour.label << " file " << neighbour.fileName << std::endl;
+    readTRB3Containers(*events, neighbour.digits, neighbour.timestamps, neighbour.boards);
+    neighbour.shifted = fixTRB3Timestamps(neighbour.timestamps, neighbour.boards);
+    return !neighbour.boards.empty();
+  }
+
+  std::vector<uint64_t> Unpacker::readNextCAENTimes()
+  {
+    // header timestamps of the next art file's CAEN V1720 board with the most triggers, to check whether this
+    // file's TRB3 data are the next spill's (kTRB3ToNeighbour); unwrapped like fixCAENTimestamps (31 bit x 8 ns)
+    std::vector<uint64_t> best;
+    for (auto& neighbour : fTRB3Neighbours) {
+      if (neighbour.fileOffset != +1) continue;
+      std::unique_ptr<TFile> input_file{TFile::Open(neighbour.fileName.c_str())};
+      if (!input_file) { std::cerr << "CAEN: cannot open the next file " << neighbour.fileName << std::endl; return best; }
+      std::unique_ptr<TTree> events{input_file->Get<TTree>("Events")};
+      if (!events) return best;
+      auto V1720CFrag = readProduct<std::vector<artdaq::Fragment> >(*events, "artdaq::Fragments_daq_ContainerCAENV1720_DAQEventBuilder.");
+      if (!V1720CFrag) return best;
+      std::unordered_map<artdaq::Fragment::fragment_id_t, std::vector<uint64_t> > times;
+      for (const auto& cont : *V1720CFrag) {
+        artdaq::ContainerFragment contf(cont);
+        for (size_t ifrag = 0; ifrag < contf.block_count(); ++ifrag) times[cont.fragmentID()].push_back(contf.at(ifrag)->timestamp());
+      }
+      for (auto& [id, t] : times) if (t.size() > best.size()) best = t;
+      if (!best.empty()) best.erase(best.begin()); // spill-start marker
+      const uint64_t wrap = (uint64_t(1) << 31) * 8;
+      uint64_t add = 0;
+      for (size_t i = 1; i < best.size(); ++i) {
+        if (best[i] + add + 10000000000ULL < best[i-1]) add += wrap; // step back > 10 s: wrap
+        best[i] += add;
+      }
+      std::cout << "CAEN: " << best.size() << " triggers read from the next file " << neighbour.fileName << std::endl;
+    }
+    return best;
   }
 
   /***************************************************************************/
@@ -198,7 +361,6 @@ namespace rawdata {
   bool Unpacker::createDigitsFromArtdaqEvent()
   {
     std::unordered_map<artdaq::Fragment::fragment_id_t,artdaq::FragmentPtrs> C1720ContainerFragments;
-    std::unordered_map<artdaq::Fragment::fragment_id_t,artdaq::FragmentPtrs> TRB3ContainerFragments;
 
     std::unique_ptr<TFile> input_file{TFile::Open(fCurrentFilename.c_str())};
     if (!input_file) {
@@ -240,45 +402,14 @@ namespace rawdata {
     }
 
     if (fReadTRB3Data) {
-      auto TRB3CFrag = readProduct<std::vector<artdaq::Fragment> >(*events, "artdaq::Fragments_daq_ContainerTRB3_DAQEventBuilder.");
-      if (TRB3CFrag) {
-	for (const auto& cont : *TRB3CFrag) {
-	  artdaq::ContainerFragment contf(cont);
-	  if (contf.fragment_type() != ots::detail::FragmentType::TRB3) {
-	    std::cout << "oh oh" << std::endl;
-	    break;
-	  }
-
-	  for (size_t ifrag=0; ifrag < contf.block_count(); ++ifrag) {
-	    TRB3ContainerFragments[cont.fragmentID()].emplace_back(std::move(contf[ifrag]));
-	    if (std::find(fFragId.begin(),fFragId.end(),cont.fragmentID()) == fFragId.end())
-	      fFragId.push_back(cont.fragmentID());
-	  }
-	}
-	std::cout << "TRB3 block count: " << TRB3CFrag->size()
-		  << std::endl;
-      }
-
-      auto cfragIter = TRB3ContainerFragments.begin();
-
-      while (cfragIter != TRB3ContainerFragments.end()) {
-	fFragCounter[(*cfragIter).first] = 0;
-
-	// now make digits
-	while (! ((*cfragIter).second.empty())) {
-	  auto& cfrag = *((*cfragIter).second.front());
-	  auto cfragId = (*cfragIter).first;
-	  emphaticdaq::TRB3Fragment trb3frag(cfrag);
-	  fTRB3RawDigits[cfragId].push_back(Unpack::GetTRB3RawDigitsFromFragment(trb3frag));
-	  fFragTimestamps[cfragId].push_back(cfrag.timestamp());
-	  (*cfragIter).second.pop_front();
-	}
-
-	std::cout << "Made " << fTRB3RawDigits[(*cfragIter).first].size()
-		  << " vectors of TRB3 digits for Frag Id "
-		  << (*cfragIter).first << std::endl;
-
-	++cfragIter;
+      std::vector<artdaq::Fragment::fragment_id_t> trb3Boards;
+      readTRB3Containers(*events, fTRB3RawDigits, fFragTimestamps, trb3Boards);
+      for (auto fragId : trb3Boards) {
+	fFragCounter[fragId] = 0;
+	if (std::find(fFragId.begin(),fFragId.end(),fragId) == fFragId.end())
+	  fFragId.push_back(fragId);
+	if (std::find(fTRB3FragIds.begin(),fTRB3FragIds.end(),fragId) == fTRB3FragIds.end())
+	  fTRB3FragIds.push_back(fragId);
       }
 
       // now fill TRB3 TTree
@@ -308,6 +439,8 @@ namespace rawdata {
     while (cfragIter != C1720ContainerFragments.end()) {
       // initialize counter
       fFragCounter[(*cfragIter).first] = 0;
+      if (std::find(fCAENFragIds.begin(),fCAENFragIds.end(),(*cfragIter).first) == fCAENFragIds.end())
+	fCAENFragIds.push_back((*cfragIter).first);
 
       // now make digits
       while (! ((*cfragIter).second.empty())) {
@@ -316,6 +449,8 @@ namespace rawdata {
 	emphaticdaq::CAENV1720Fragment caenfrag(cfrag);
 	fWaveForms[cfragId].push_back(Unpack::GetWaveFormsFrom1720Fragment(caenfrag,cfragId));
 	fFragTimestamps[cfragId].push_back(cfrag.timestamp());
+	fCAENEventCounter[cfragId].push_back(caenfrag.Event()->Header.eventCounter);
+	fCAENHostTime[cfragId].push_back(caenfrag.Metadata() ? uint64_t(caenfrag.Metadata()->timeStampSec) * 1000000000ULL + caenfrag.Metadata()->timeStampNSec : 0);
 	(*cfragIter).second.pop_front();
       }
       std::cout << "Made " << fWaveForms[(*cfragIter).first].size()
@@ -479,10 +614,15 @@ namespace rawdata {
 
 		char graph[256];
 
-		fTvsT[idChild]->Fit("pol1");
+		if(counter < 3) { // no line through fewer points; dropUnsyncedBoards() leaves such a board out
+			std::cout << "Too few matches (" << counter << ") for a linear fit, correction unchanged" << std::endl;
+			return;
+		}
+		TFitResultPtr fitResult = fTvsT[idChild]->Fit("pol1", "S");
 
 		// save fits
 		TF1* f1 = fTvsT[idChild]->GetFunction("pol1");
+		if(!f1) return;
 		if(idChild == fragIdGrandfather) sprintf(graph,"tw_SSD_Fit");
 		else sprintf(graph,"tw_%d_Fit", idChild);
 
@@ -510,6 +650,18 @@ namespace rawdata {
 
 		fTWErr0[idChild] = f1->GetParError(0);
 		fTWErr1[idChild] = f1->GetParError(1);
+
+		// error of the corrected time at the first and last matched event (largest there):
+		// var(t) = var(p0) + 2 t cov(p0,p1) + t^2 var(p1)
+		fTWEdgeErr[idChild] = INT_MAX;
+		if(fitResult.Get() && fitResult->IsValid()) {
+			const double* x = fTvsT[idChild]->GetX();
+			const double edges[2] = {*std::min_element(x, x + fTvsT[idChild]->GetN()), *std::max_element(x, x + fTvsT[idChild]->GetN())};
+			double edgeErr = 0;
+			for(double time : edges)
+				edgeErr = std::max(edgeErr, std::sqrt(std::max(0., fitResult->CovMatrix(0,0) + 2*time*fitResult->CovMatrix(0,1) + time*time*fitResult->CovMatrix(1,1))));
+			fTWEdgeErr[idChild] = edgeErr;
+		}
 	}
 
 	void Unpacker::calcTimeWalkCorr() {
@@ -519,22 +671,488 @@ namespace rawdata {
 	}
 
 	bool Unpacker::fixSSDTimestamps() {
+		// The first SSD event is usually the trigger ~1.4 s before the beam, the same trigger as the CAEN
+		// boards' first event (timestamp 0); like theirs, it is kept and skipped in the matching (index 0).
+		// Some SSD files start with SSD-only triggers from between the spills (no hits, up to ~40 s
+		// before the beam); they match nothing.
 		bool isJittery = false;
-		fSSDRawDigits.erase(fSSDRawDigits.begin());
+		fSSDMasked.assign(fSSDRawDigits.size(), false);
+		if(fSSDRawDigits.empty()) return false;
+		// Zero to first event
+		const uint64_t firstTime = fSSDRawDigits[0].first;
+		fSSDRawDigits[0].first = 0;
 		// Check that clock doesn't have a weird jump
-//		std::cout << fSSDRawDigits[0].first << "\t" << 0 << "\n";
 		for(size_t index = 1; index < fSSDRawDigits.size(); ++index) {
-//			std::cout << fSSDRawDigits[index].first << "\t";
-			// Zero to first event
-			fSSDRawDigits[index].first = fSSDRawDigits[index].first - fSSDRawDigits[0].first;
+			fSSDRawDigits[index].first = fSSDRawDigits[index].first - firstTime;
 			if(fSSDRawDigits[index].first - fSSDRawDigits[index-1].first >= 0xFFFFFFFF) {
 				fSSDRawDigits[index].first = fSSDRawDigits[index].first & 0xFFFFFFFF;
+				fSSDMasked[index] = true;
 				isJittery = true;
 			}
-//			std::cout << fSSDRawDigits[index].first << "\n";
 		}
-		fSSDRawDigits[0].first = 0;
 		return isJittery;
+	}
+	std::vector<artdaq::Fragment::fragment_id_t> Unpacker::fixTRB3Timestamps(std::unordered_map<artdaq::Fragment::fragment_id_t,std::vector<uint64_t> >& timestamps,
+									     const std::vector<artdaq::Fragment::fragment_id_t>& boards) {
+		// The TRB3 boards record the same triggers, so per trigger the difference of two boards' timestamps changes
+		// only slowly (offset + few-ppm drift). A board whose clock steps mid-spill (possibly below zero, so its
+		// uint64 times wrap to ~1.8e19, where a double resolves only 2048 ns and the seed fails) is found as a jump of that difference against its sisters; each
+		// jump is taken out where it happens, so the board's clock runs on (a board off from the start is put onto
+		// the sister's clock). Needs >= 3 boards with data and a majority: the reference (the board off from the fewest
+		// sisters) and the sisters it agrees with must outnumber the boards off from it (4 boards: 3 against 1, a 2-2
+		// split is not repaired). The reference's own gaps must all be < 1000 s. With only 2 boards agreeing (3 boards:
+		// 2 against 1) timing can't tell which side jumped, so the third board is moved only if its own clock shows
+		// the jump (a gap >= 1000 s). The same number of triggers, and gaps equal within
+		// 200 ns + 10 ppm in >= 90 % of them. Everything in integers: the offsets can be ~1e19.
+		std::vector<artdaq::Fragment::fragment_id_t> shifted;
+		const int64_t maxStep = 1000000;     // a jump of the per-trigger difference: > 1 ms
+		const int64_t maxApart = 1000000000; // a piece on the sister's clock: within 1 s
+		std::vector<artdaq::Fragment::fragment_id_t> withData;
+		for(auto b : boards) if(timestamps.count(b) && timestamps[b].size() > 2) withData.push_back(b);
+		if(withData.size() < 3) return shifted;
+		auto diffs = [&](artdaq::Fragment::fragment_id_t b, artdaq::Fragment::fragment_id_t c) {
+			std::vector<int64_t> d; // [0] is a marker
+			for(size_t i = 1; i < timestamps[b].size(); ++i) d.push_back(int64_t(timestamps[b][i] - timestamps[c][i]));
+			return d;
+		};
+		auto nJumps = [&](const std::vector<int64_t>& d) {
+			size_t n = 0;
+			for(size_t i = 1; i < d.size(); ++i) if(std::abs(d[i] - d[i-1]) > maxStep) ++n;
+			return n;
+		};
+		auto isOff = [&](const std::vector<int64_t>& d) { return nJumps(d) > 0 || std::abs(d[d.size() / 2]) > maxApart; };
+		// a clock that jumped by >= 1000 s (e.g. wrapped below zero) can't be the reference
+		const int64_t maxGap = 1000000000000;
+		auto ownGapsSane = [&](artdaq::Fragment::fragment_id_t b) {
+			const auto& t = timestamps[b];
+			for(size_t i = 2; i < t.size(); ++i) if(std::abs(int64_t(t[i] - t[i-1])) >= maxGap) return false;
+			return true;
+		};
+		// reference: fewest sisters it is off from (same trigger count only)
+		artdaq::Fragment::fragment_id_t ref = withData[0];
+		size_t refOff = SIZE_MAX, refSame = 0;
+		for(auto b : withData) {
+			if(!ownGapsSane(b)) continue;
+			size_t nOff = 0, nSame = 0;
+			for(auto c : withData)
+				if(c != b && timestamps[c].size() == timestamps[b].size()) { ++nSame; if(isOff(diffs(b, c))) ++nOff; }
+			if(nSame >= 2 && nOff < refOff) { ref = b; refOff = nOff; refSame = nSame; }
+		}
+		if(refSame < 2 || 1 + (refSame - refOff) <= refOff) return shifted; // no majority on the reference's clock
+		const bool weakMajority = 1 + (refSame - refOff) < 3; // only the reference and one sister agree
+		const auto& tRef = timestamps[ref];
+		for(auto b : withData) {
+			if(b == ref) continue;
+			auto& t = timestamps[b];
+			if(t.size() != tRef.size()) {
+				if(std::abs(int64_t(t[1] - tRef[1])) > maxApart)
+					printf("TRB3 board %d: clock off board %d's, but %zu vs %zu triggers: not moved\n", b, ref, t.size() - 1, tRef.size() - 1);
+				continue;
+			}
+			auto d = diffs(b, ref);
+			if(!isOff(d)) continue;
+			if(weakMajority && ownGapsSane(b)) {
+				printf("TRB3 board %d: off from board %d, but only 2 boards agree and its own clock shows no jump >= 1000 s: not moved\n", b, ref);
+				continue;
+			}
+			// pieces between jumps: [begin, end) in d (d[k] belongs to t[k+1])
+			std::vector<std::pair<size_t, size_t> > pieces;
+			for(size_t begin = 0; begin < d.size(); ) {
+				size_t end = begin + 1;
+				while(end < d.size() && std::abs(d[end] - d[end-1]) <= maxStep) ++end;
+				pieces.push_back({begin, end});
+				begin = end;
+			}
+			size_t nGaps = 0, nAgree = 0;
+			for(size_t i = 2; i < t.size(); ++i) {
+				if(std::abs(d[i-1] - d[i-2]) > maxStep) continue; // the jumps themselves
+				const int64_t gap = int64_t(t[i] - t[i-1]), gapRef = int64_t(tRef[i] - tRef[i-1]);
+				++nGaps;
+				if(std::abs(gap - gapRef) <= 200 + std::abs(gapRef) / 100000) ++nAgree;
+			}
+			if(nAgree < 0.9 * nGaps) {
+				printf("TRB3 board %d: %zu clock jumps vs board %d, but gaps agree in only %zu of %zu: not moved\n", b, pieces.size() - 1, ref, nAgree, nGaps);
+				continue;
+			}
+			auto median = [&](size_t begin, size_t end) {
+				std::vector<int64_t> v(d.begin() + begin, d.begin() + end);
+				std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+				return v[v.size() / 2];
+			};
+			// each jump measured where it happens (10 triggers on each side), so the board's clock runs on without a
+			// break; a median over whole pieces would leave their relative drift at the jump
+			// step: against the previous piece as already corrected, so it is the whole offset of this piece (subtracting a
+			// running sum counted earlier jumps twice: two jumps left the third piece off by the first; PRCheck 2026-12-02)
+			// the board keeps the clock of its piece closest to the reference (a glitch at trigger 1
+			// would otherwise carry every later trigger onto the glitch)
+			size_t anchor = 0;
+			int64_t anchorMedian = median(pieces[0].first, pieces[0].second);
+			for(size_t ipiece = 1; ipiece < pieces.size(); ++ipiece) {
+				const int64_t m = median(pieces[ipiece].first, pieces[ipiece].second);
+				if(std::abs(m) < std::abs(anchorMedian)) { anchor = ipiece; anchorMedian = m; }
+			}
+			size_t nMoved = 0;
+			for(size_t ipiece = 1; ipiece < pieces.size(); ++ipiece) {
+				auto [begin, end] = pieces[ipiece];
+				const size_t prevBegin = pieces[ipiece-1].first;
+				const int64_t step = median(begin, std::min(end, begin + 10)) - median(std::max(prevBegin, begin - std::min<size_t>(begin, 10)), begin);
+				for(size_t k = begin; k < end; ++k) { t[k+1] -= uint64_t(step); d[k] -= step; }
+				printf("TRB3 board %d: clock jumped %lld ticks at trigger %zu (vs board %d), triggers %zu-%zu moved back\n", b, (long long)step, begin + 1, ref, begin + 1, end);
+				++nMoved;
+			}
+			if(anchor > 0) { // back onto the anchor piece's clock
+				const int64_t back = median(pieces[anchor].first, pieces[anchor].second) - anchorMedian;
+				for(size_t k = 0; k < d.size(); ++k) { t[k+1] -= uint64_t(back); d[k] -= back; }
+				printf("TRB3 board %d: kept the clock of piece %zu (triggers %zu-%zu), the closest to board %d's\n", b, anchor, pieces[anchor].first + 1, pieces[anchor].second, ref);
+			}
+			// off from the start (no piece on the sister's clock): onto the sister's clock
+			const int64_t rest = median(0, d.size());
+			if(std::abs(rest) > maxApart) {
+				for(size_t k = 0; k < d.size(); ++k) t[k+1] -= uint64_t(rest);
+				printf("TRB3 board %d: clock %lld ticks off board %d's, put onto it\n", b, (long long)rest, ref);
+				++nMoved;
+			}
+			if(nMoved == 0) continue;
+			printf("TRB3 board %d: %zu clock jumps vs board %d repaired (gaps agree in %zu of %zu)\n", b, pieces.size() - 1, ref, nAgree, nGaps);
+			shifted.push_back(b);
+		}
+		return shifted;
+	}
+
+	bool Unpacker::fixCAENTimestamps() {
+		// The V1720 timestamps come from a 31-bit counter with 8 ns ticks, so they wrap every
+		// 2^31 * 8 ns = 17.18 s, which can fall inside a spill (every board steps back
+		// at the same trigger). Unwrap each board in file order:
+		// a wrap shows up as a step back of 17.18 s minus the gap to the next trigger (gaps are
+		// at most ~5.3 s, after the spill), so a step back of more than 10 s is a wrap.
+		//
+		// Board resets: in some spills the boards are reset
+		// mid-spill: the header event counter starts again at 1 and the trigger time tag restarts
+		// from 0, so every event after a reset is labelled "spill start + time since the reset"
+		// (blocks of events seconds off, overlapping each other). Each block is put back in two steps
+		// (block 0 too, when it is not the reference):
+		//  - coarse: the readout PC's clock (fragment metadata) runs through the reset; the block's
+		//    median (host time - timestamp) against the clean block's gives the shift to ~1 ms;
+		//  - fine: against a CAEN board without resets (the anchor: the one with most events; same
+		//    trigger, ~10 ns agreement, an entry for nearly every trigger): line anchor = p0 + CAEN (offset
+		//    only) from the reference block, then per block of >= 4 events the densest 16 ns bin of (anchor -
+		//    predicted) over the whole spill, accepted only if it is clearly better than any other offset,
+		//    and only if the block's trigger counters agree with the anchor's. If every CAEN board resets
+		//    there is no anchor: nothing is placed (a TRB3 or SSD anchor would place on timing alone).
+		// Unplaced blocks keep the coarse shift and are marked CAENUnpinned. Spills without resets are
+		// unchanged. The first timestamp of a spill is always 0 (a marker, skipped in the matching).
+		const uint64_t wrap = (uint64_t(1) << 31) * 8;
+		const uint64_t maxBackStep = 10000000000ULL; // 10 s in ns
+		bool wrapped = false;
+
+		// anchor for the fine step: the CAEN board without resets with most events (times unwrapped); none if every
+		// CAEN board resets. Chosen here only: the sync's grandfather (determineGrandfather, after this repair) is unchanged.
+		auto countResets = [&](artdaq::Fragment::fragment_id_t id) {
+			const auto& c = fCAENEventCounter[id];
+			size_t n = 0;
+			for(size_t index = 2; index < c.size(); ++index)
+				if(c[index] < c[index-1] && !(c[index-1] > 0xFFFF00 && c[index] < 0x100)) ++n;
+			return n;
+		};
+		artdaq::Fragment::fragment_id_t anchorId = 0;
+		bool haveAnchor = false;
+		{
+			size_t most = 1;
+			for(auto id : fCAENFragIds)
+				if(fCAENEventCounter[id].size() == fFragTimestamps[id].size() && countResets(id) == 0 && fFragTimestamps[id].size() > most) {
+					most = fFragTimestamps[id].size(); anchorId = id; haveAnchor = true;
+				}
+		}
+		std::vector<int64_t> anchorTimes;
+		std::vector<uint32_t> anchorCounters; // the anchor's trigger counters, same order as anchorTimes (counter check of placements)
+		if(haveAnchor) {
+			const auto& a = fFragTimestamps[anchorId];
+			for(size_t index = 1; index < a.size(); ++index) { // index 0: the spill's marker
+				anchorTimes.push_back(int64_t(a[index]));
+				anchorCounters.push_back(index < fCAENEventCounter[anchorId].size() ? fCAENEventCounter[anchorId][index] : 0);
+			}
+			uint64_t addW = 0; // unwrap (as below for each block)
+			for(size_t k = 1; k < anchorTimes.size(); ++k) {
+				if(uint64_t(anchorTimes[k]) + addW + maxBackStep < uint64_t(anchorTimes[k-1])) addW += wrap;
+				anchorTimes[k] += int64_t(addW);
+			}
+			if(!std::is_sorted(anchorTimes.begin(), anchorTimes.end())) { // sort times and counters together: the counter check stays on
+				std::vector<size_t> order(anchorTimes.size());
+				for(size_t k = 0; k < order.size(); ++k) order[k] = k;
+				std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return anchorTimes[a] < anchorTimes[b]; });
+				std::vector<int64_t> sortedTimes; std::vector<uint32_t> sortedCounters;
+				for(auto k : order) { sortedTimes.push_back(anchorTimes[k]); sortedCounters.push_back(anchorCounters[k]); }
+				anchorTimes = std::move(sortedTimes); anchorCounters = std::move(sortedCounters);
+			}
+		}
+
+		for(auto fragId : fCAENFragIds) {
+			auto& ts = fFragTimestamps[fragId];
+			const auto& counter = fCAENEventCounter[fragId];
+			const auto& host = fCAENHostTime[fragId];
+
+			// blocks: a new block starts where the event counter goes back (board reset); the 24-bit
+			// counter's own wrap (0xFFFFFF -> 0) is not a reset
+			std::vector<size_t> blockStart = {1};
+			if(counter.size() == ts.size())
+				for(size_t index = 2; index < ts.size(); ++index) {
+					bool counterWrap = counter[index-1] > 0xFFFF00 && counter[index] < 0x100;
+					if(counter[index] < counter[index-1] && !counterWrap) blockStart.push_back(index);
+				}
+			blockStart.push_back(ts.size());
+			const size_t N_blocks = blockStart.size() - 1;
+
+			// unwrap each block on its own
+			for(size_t iblock = 0; iblock < N_blocks; ++iblock) {
+				uint64_t add = 0;
+				for(size_t index = blockStart[iblock] + 1; index < blockStart[iblock+1]; ++index) {
+					if(ts[index] + add + maxBackStep < ts[index-1]) {
+						add += wrap;
+						wrapped = true;
+					}
+					ts[index] += add;
+				}
+			}
+			if(N_blocks < 2) continue;
+
+			// reference block for the fine step (the one block fitted to the anchor; all others are placed on its
+			// line): the blocks of >= 3 events in order (pinBlocks needs >= 10 for a line), block 0 (the clean block before
+			// the first reset) first; the first whose anchor fit holds is used, else nothing is placed. Not the
+			// longest: a big block is easy to place on a small reference's line, a small block on a big one is not.
+			// Before: block 0 only, none if it held < 3 events. The frame stays block 0's: the coarse step uses its host-clock baseline, and a
+			// block placed before 0 moves the board up.
+			auto blockSize = [&](size_t iblock) { return blockStart[iblock+1] - blockStart[iblock]; };
+			std::vector<size_t> refCandidates;
+			for(size_t iblock = 0; iblock < N_blocks; ++iblock)
+				if(blockSize(iblock) >= 3) refCandidates.push_back(iblock);
+			if(host.size() != ts.size() || refCandidates.empty()) {
+				std::cout << "CAEN board " << fragId << ": " << N_blocks - 1 << " board resets, not repaired (no host times or no clean block)" << std::endl;
+				fSyncQuality.board(fragId).nResets = N_blocks - 1;
+				fSyncQuality.board(fragId).nUnpinned = N_blocks - 1;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kCAENReset | emph::dq::SyncQuality::kCAENResetUnpinned;
+				fSuspectSpans[fragId].push_back({std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max(), emph::dq::EventSync::kCAENUnpinned}); // the whole spill
+				continue;
+			}
+
+			// coarse: readout PC clock
+			auto medianHostOffset = [&](size_t first, size_t last) {
+				std::vector<int64_t> dt;
+				for(size_t index = first; index < last; ++index)
+					dt.push_back(int64_t(host[index]) - int64_t(ts[index]));
+				std::nth_element(dt.begin(), dt.begin() + dt.size()/2, dt.end());
+				return dt[dt.size()/2];
+			};
+			const int64_t baseline = medianHostOffset(blockStart[0], blockStart[1]);
+			for(size_t iblock = 1; iblock < N_blocks; ++iblock) {
+				int64_t shift = medianHostOffset(blockStart[iblock], blockStart[iblock+1]) - baseline;
+				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
+					ts[index] = uint64_t(int64_t(ts[index]) + shift);
+			}
+
+			// fine: against the anchor (CAEN board without resets); line anchor = p0 + CAEN from the reference block (same clock)
+			size_t N_fine = 0, N_matched = 0, N_fineAnchor = 0, N_whole = 0;
+			size_t refBlock = refCandidates[0];
+			std::vector<bool> isPinned(N_blocks, false); // block placed by the anchor (the reference block counts as placed; no fit: block 0)
+			bool fitHeld = false; // the reference's line fit against the dense anchor held
+			std::vector<char> placedBy(N_blocks, '-'); // log only: H whole-spill histogram
+			std::vector<std::string> placedNote(N_blocks); // log only: why a placement was undone
+			std::string refFit; // log only: reference events matched to the dense anchor at 300 ns
+			// a block placed against the CAEN anchor must also agree on the trigger counters (independent of time): its
+			// events within win of an anchor trigger hit distinct triggers, >= 2 of them, all with the same (anchor counter
+			// - board counter) step. Without it, blocks of 2-4 events with one stuck timestamp were placed on two anchor
+			// triggers 50-80 ns apart (9 reset spills: all 41 anchor-window placements failed the counter check)
+			const std::vector<int64_t>& ref = anchorTimes;
+			auto countersAgree = [&](size_t iblock, double a0, double a1, double win) {
+				std::vector<size_t> hit;
+				std::unordered_set<size_t> hitSet; // anchor entries already hit (a set: blocks of 40k events)
+				int64_t step = 0;
+				for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index) {
+					const double t = a0 + a1 * double(int64_t(ts[index]));
+					size_t above = std::lower_bound(ref.begin(), ref.end(), t) - ref.begin();
+					above = std::min(std::max(above, size_t(1)), ref.size() - 1);
+					const size_t n = (std::abs(ref[above-1] - t) < std::abs(ref[above] - t)) ? above - 1 : above;
+					if(std::abs(ref[n] - t) > win || index >= counter.size()) continue;
+					if(!hitSet.insert(n).second) return false;
+					const int64_t d = (int64_t(anchorCounters[n]) - int64_t(counter[index])) & 0xFFFFFF;
+					if(!hit.empty() && d != step) return false;
+					step = d;
+					hit.push_back(n);
+				}
+				return hit.size() >= 2;
+			};
+			// window 16 ns (same clock; reference residuals of 104 691 pairs: 99.99 % within 16 ns, 92 % within 12,
+			// 72 % within 8: whole 8 ns ticks)
+			const double window = 16;
+			auto pinBlocks = [&]() {
+				size_t pinned = 0;
+				fitHeld = false;
+				if(ref.size() < 20) return pinned;
+				std::vector<int64_t> clean(ts.begin() + blockStart[refBlock], ts.begin() + blockStart[refBlock+1]);
+				std::vector<int64_t> cleanCalibrate(clean.begin(), clean.begin() + std::min<size_t>(clean.size(), 400));
+				std::vector<int64_t> dt = calcDifferences<int64_t>(ref, cleanCalibrate);
+				auto [N_occur, timeOffset] = findOffset(dt, 2500);
+				std::string& fitNote = refFit;
+				{
+					// a reference line needs >= 10 events and one clear offset: the densest window of all (anchor - reference)
+					// pairs must hold twice any window more than 2 windows away (a short block lines up with some triggers
+					// anywhere). Window 300 ns (same clock as the anchor).
+					const int64_t peakWindow = 300;
+					if(clean.size() < 10) { fitNote = "< 10 events"; return pinned; }
+					std::vector<int64_t> sorted(dt.begin(), dt.end());
+					std::sort(sorted.begin(), sorted.end());
+					size_t best = 0, bestStart = 0, second = 0;
+					for(size_t k = 0, j = 0; k < sorted.size(); ++k) {
+						if(j < k) j = k;
+						while(j < sorted.size() && sorted[j] - sorted[k] <= peakWindow) ++j;
+						if(j - k > best) { best = j - k; bestStart = k; }
+					}
+					for(size_t k = 0, j = 0; k < sorted.size(); ++k) {
+						if(j < k) j = k;
+						while(j < sorted.size() && sorted[j] - sorted[k] <= peakWindow) ++j;
+						if(std::llabs(sorted[k] - sorted[bestStart]) > 2 * peakWindow) second = std::max(second, j - k);
+					}
+					fitNote = "peak " + std::to_string(best) + "/" + std::to_string(second);
+					if(second * 2 > best) return pinned;
+				}
+				double p0 = timeOffset, p1 = 1;
+				for(double matchWindow : {5e3, 1e3, 300.0}) {
+					std::vector<double> fitCAEN, fitRef;
+					for(auto time : clean) {
+						double predicted = p0 + p1 * time;
+						size_t above = std::lower_bound(ref.begin(), ref.end(), predicted) - ref.begin();
+						above = std::min(std::max(above, size_t(1)), ref.size() - 1);
+						size_t nearest = (std::abs(ref[above-1] - predicted) < std::abs(ref[above] - predicted)) ? above - 1 : above;
+						if(std::abs(ref[nearest] - predicted) < matchWindow) {
+							fitCAEN.push_back(time);
+							fitRef.push_back(ref[nearest]);
+						}
+					}
+					// against a CAEN anchor (same clock: 0.000 ppm in every seed) only the offset is fitted; a free slope
+					// from a short reference (a few events over a few ms) is unconstrained and misplaces
+					// every block seconds away
+					if(!fitCAEN.empty()) {
+						double sum = 0;
+						for(size_t k = 0; k < fitCAEN.size(); ++k) sum += fitRef[k] - fitCAEN[k];
+						p0 = sum / fitCAEN.size(); p1 = 1;
+					}
+					// the anchor must hold a partner for at least half the reference block's events
+					if(matchWindow == 300.0) {
+						std::vector<double> absRes;
+						for(size_t k = 0; k < fitCAEN.size(); ++k) absRes.push_back(std::abs(fitRef[k] - (p0 + p1 * fitCAEN[k])));
+						std::sort(absRes.begin(), absRes.end());
+						auto q = [&](double f) { return absRes.empty() ? 0. : absRes[std::min(absRes.size() - 1, size_t(f * absRes.size()))]; };
+						char buf[128];
+						snprintf(buf, sizeof buf, ", matched %zu/%zu, |residual| 50%% %.0f 90%% %.0f 99%% %.0f max %.0f ns", fitCAEN.size(), clean.size(), q(0.5), q(0.9), q(0.99), absRes.empty() ? 0. : absRes.back());
+						fitNote += buf;
+					}
+					if(matchWindow == 300.0 && fitCAEN.size() * 2 < clean.size()) return pinned;
+				}
+				fitHeld = true;
+				// whole-spill histogram: blocks of >= 4 events, their first 20 events against every anchor entry; the best
+				// bin must hold >= 4 and twice the next best; then the counters must agree. Smaller blocks stay unplaced (a
+				// windowed search around the host-clock placement placed none of 1 114 resets in the 9 reset spills: removed)
+				for(size_t iblock = 0; iblock < N_blocks; ++iblock) {
+					size_t N_block = blockStart[iblock+1] - blockStart[iblock];
+					if(isPinned[iblock] || N_block < 4) continue;
+					std::vector<double> diffs;
+					for(size_t index = blockStart[iblock]; index < blockStart[iblock] + std::min<size_t>(N_block, 20); ++index) {
+						double predicted = p0 + p1 * ts[index];
+						for(auto r : ref) diffs.push_back(r - predicted);
+					}
+					std::sort(diffs.begin(), diffs.end());
+					size_t bestCount = 0, bestStart = 0;
+					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
+						if(j < k) j = k;
+						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
+						if(j - k > bestCount) { bestCount = j - k; bestStart = k; }
+					}
+					if(bestCount < 4) continue;
+					size_t second = 0;
+					for(size_t k = 0, j = 0; k < diffs.size(); ++k) {
+						if(j < k) j = k;
+						while(j < diffs.size() && diffs[j] - diffs[k] <= window) ++j;
+						if(std::abs(diffs[k] - diffs[bestStart]) > 2 * window) second = std::max(second, j - k);
+					}
+					if(second * 2 > bestCount) continue;
+					double shift = 0;
+					for(size_t k = bestStart; k < bestStart + bestCount; ++k) shift += diffs[k];
+					shift /= bestCount;
+					for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
+						ts[index] = uint64_t(int64_t(ts[index]) + std::llround(shift / p1));
+					if(!countersAgree(iblock, p0, p1, window)) {
+						for(size_t index = blockStart[iblock]; index < blockStart[iblock+1]; ++index)
+							ts[index] = uint64_t(int64_t(ts[index]) - std::llround(shift / p1));
+						placedNote[iblock] = "hist counters disagree";
+						continue;
+					}
+					++pinned;
+					++N_whole;
+					N_matched += bestCount;
+					isPinned[iblock] = true;
+					placedBy[iblock] = 'H';
+				}
+				return pinned;
+			};
+			// anchor: a CAEN board without resets (none: nothing placed, every block after block 0 stays unplaced)
+			// a failed anchor fit changes no times: the next candidate is tried; none holds -> nothing placed, every block after
+			// block 0 CAENUnpinned (also when block 0 has < 3 events and block 1 is the first candidate)
+			const bool caenAnchor = haveAnchor && anchorId != fragId;
+			if(caenAnchor) for(size_t candidate : refCandidates) {
+				refBlock = candidate;
+				std::fill(isPinned.begin(), isPinned.end(), false);
+				std::fill(placedBy.begin(), placedBy.end(), '-');
+				isPinned[refBlock] = true;
+				N_fineAnchor = pinBlocks();
+				if(fitHeld) break;
+			}
+			if(!fitHeld) { // nothing placed: only block 0 (before the first reset) is on the board's own clock
+				refBlock = refCandidates[0];
+				std::fill(isPinned.begin(), isPinned.end(), false);
+				isPinned[0] = true;
+			}
+			N_fine = N_fineAnchor;
+			{
+				std::string sizes;
+				for(size_t iblock = 0; iblock < N_blocks; ++iblock) sizes += (iblock ? " " : "") + std::to_string(blockSize(iblock)) + (iblock == refBlock ? "(ref " + refFit + ")" : "(" + std::string(1, placedBy[iblock]) + (placedNote[iblock].empty() ? "" : " " + placedNote[iblock]) + ")");
+				std::cout << "CAEN board " << fragId << ": reference = block " << refBlock << (fitHeld ? "" : " (no anchor fit held)")
+				          << ", block sizes " << sizes << std::endl;
+			}
+			if(refBlock != 0) {
+				// block 0 placed against the reference may land before 0 (times are unsigned): move the board up
+				int64_t minTime = 0;
+				for(size_t index = 1; index < ts.size(); ++index) minTime = std::min(minTime, int64_t(ts[index]));
+				if(minTime < 0)
+					for(size_t index = 1; index < ts.size(); ++index) ts[index] = uint64_t(int64_t(ts[index]) - minTime);
+				if(minTime < 0) std::cout << "CAEN board " << fragId << ": moved up " << minTime * -1 << " ns (block 0 placed before 0)" << std::endl;
+			}
+
+			// suspect spans for the events' sync record: the gap at each reset (the board lost triggers
+			// there), and every block placed by the readout PC clock only (+-1 ms)
+			const int64_t coarseUncertainty = 1000000; // 1 ms in ns
+			auto blockRange = [&](size_t iblock) {
+				auto first = ts.begin() + blockStart[iblock], last = ts.begin() + blockStart[iblock+1];
+				return std::make_pair(int64_t(*std::min_element(first, last)), int64_t(*std::max_element(first, last)));
+			};
+			for(size_t iblock = 1; iblock < N_blocks; ++iblock) {
+				auto [previousMin, previousMax] = blockRange(iblock - 1);
+				auto [blockMin, blockMax] = blockRange(iblock);
+				fSuspectSpans[fragId].push_back({std::min(previousMax, blockMin), std::max(previousMax, blockMin), emph::dq::EventSync::kCAENResetGap});
+				if(!isPinned[iblock])
+					fSuspectSpans[fragId].push_back({blockMin - coarseUncertainty, blockMax + coarseUncertainty, emph::dq::EventSync::kCAENUnpinned});
+			}
+			if(!isPinned[0]) {
+				auto [blockMin, blockMax] = blockRange(0);
+				fSuspectSpans[fragId].push_back({blockMin - coarseUncertainty, blockMax + coarseUncertainty, emph::dq::EventSync::kCAENUnpinned});
+			}
+			std::cout << "CAEN board " << fragId << ": " << N_blocks - 1 << " board resets repaired (host clock), "
+			          << N_fine << " blocks fixed (" << N_fineAnchor << " to CAEN board " << (haveAnchor && anchorId != fragId ? std::to_string(anchorId) : std::string("-"))
+			          << "; " << N_whole << " by the whole-spill histogram; " << N_matched << " events)" << std::endl;
+			fSyncQuality.board(fragId).nResets = N_blocks - 1;
+			fSyncQuality.board(fragId).nUnpinned = N_blocks - 1 - N_fine;
+			fSyncQuality.flags |= emph::dq::SyncQuality::kCAENReset;
+			if(N_fine < N_blocks - 1) fSyncQuality.flags |= emph::dq::SyncQuality::kCAENResetUnpinned;
+		}
+		return wrapped;
 	}
 	bool Unpacker::determineGrandfather() {
 		// determine grandfather clock
@@ -552,6 +1170,452 @@ namespace rawdata {
 //			samplesGrandfather = fSSDRawDigits.size();
 //		}
 		return true;
+	}
+
+	bool Unpacker::seedTimeSync() {
+		const uint32_t ssdId = 773; // SSDs' entry in the sync status
+		// Initial TWCorr0/TWCorr1 for every clock from the gaps between consecutive triggers
+		// (seedSync in TimeSync.h), so the first matching pass starts with the right offset and drift.
+		// The grandfather from determineGrandfather() is kept if the SSDs seed against it; if they
+		// don't (e.g. its data belong to another spill, or are scrambled), the next board by number
+		// of events is tried. Without SSD data a board must seed at least half of the others.
+		// Boards that don't seed keep the identity start (TWCorr0 = 0, TWCorr1 = 1).
+		auto boardTimes = [&](artdaq::Fragment::fragment_id_t fragId) {
+			// first timestamp of a spill is a marker
+			return std::vector<uint64_t>(fFragTimestamps[fragId].begin() + std::min<size_t>(1, fFragTimestamps[fragId].size()), fFragTimestamps[fragId].end());
+		};
+		std::vector<double> ssdTimes;
+		if(fReadSSDData)
+			for(size_t index = 1; index < fSSDRawDigits.size(); ++index)
+				ssdTimes.push_back(fBCOx * fSSDRawDigits[index].first);
+
+		auto isGood = [&](uint64_t N_matched, size_t N_child) {
+			return N_matched > 0 && N_matched >= fSeedMinMatchFraction * N_child;
+		};
+		auto report = [&](const std::string& childName, artdaq::Fragment::fragment_id_t grandId, uint64_t N_matched, double timeOffset, double scale, size_t N_child) {
+			if(N_matched == 0)
+				printf("Seed %s vs board %d: failed\n", childName.c_str(), grandId);
+			else
+				printf("Seed %s vs board %d: drift %.3f ppm, offset %.0f ns, matched %lu of %zu%s\n", childName.c_str(), grandId,
+				       (scale - 1) * 1e6, timeOffset, (unsigned long)N_matched, N_child, isGood(N_matched, N_child) ? "" : ": too few matched, not used");
+		};
+		// seed from the trigger gaps; if that finds no usable line, the whole-stream histogram (globalSync) as fallback
+		auto seed = [&](const std::string& childName, auto grand, auto child) -> std::tuple<uint64_t, double, double> {
+			auto result = seedSync(grand, child);
+			if(!fGlobalSyncFallback || isGood(std::get<0>(result), child.size())) return result;
+			GlobalSyncInfo info;
+			auto global = globalSync(grand, child, info);
+			printf("Global sync %s (seed fallback): drift %.3f ppm, offset %.0f ns, matched %lu of %zu | peak %.0f, background %.1f, significance %.1f\n",
+			       childName.c_str(), (std::get<2>(global) - 1) * 1e6, std::get<1>(global), (unsigned long)std::get<0>(global), child.size(),
+			       info.peak, info.background, info.significance);
+			return isGood(std::get<0>(global), child.size()) ? global : result;
+		};
+
+		// candidates: most events first; ties keep fFragId order, so the first is determineGrandfather's choice
+		std::vector<artdaq::Fragment::fragment_id_t> candidates(fFragId);
+		std::stable_sort(candidates.begin(), candidates.end(), [&](auto a, auto b) { return fFragTimestamps[a].size() > fFragTimestamps[b].size(); });
+
+		// a grandfather candidate without SSDs: it must seed at least half of the other boards
+		auto seedsMostBoards = [&](artdaq::Fragment::fragment_id_t candidate) {
+			auto grandTimes = boardTimes(candidate);
+			size_t N_good = 0, N_other = 0;
+			for(auto fragId : fFragId) {
+				if(fragId == candidate) continue;
+				++N_other;
+				auto childTimes = boardTimes(fragId);
+				auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " vs candidate " + std::to_string(candidate), grandTimes, childTimes);
+				if(isGood(N_matched, childTimes.size())) ++N_good;
+			}
+			if(2 * N_good < N_other) {
+				printf("Seed: board %d seeds only %zu of %zu boards\n", candidate, N_good, N_other);
+				return false;
+			}
+			return true;
+		};
+		bool found = false;
+		double ssdOffset = 0, ssdScale = 1;
+		for(auto candidate : candidates) {
+			auto grandTimes = boardTimes(candidate);
+			if(!ssdTimes.empty()) {
+				auto [N_matched, timeOffset, scale] = seed("SSD vs board " + std::to_string(candidate), std::vector<double>(grandTimes.begin(), grandTimes.end()), ssdTimes);
+				report("SSD", candidate, N_matched, timeOffset, scale, ssdTimes.size());
+				if(!isGood(N_matched, ssdTimes.size())) continue;
+				ssdOffset = timeOffset;
+				ssdScale = scale;
+			} else if(!seedsMostBoards(candidate)) continue;
+			if(candidate != fragIdGrandfather) {
+				std::cout << "Seed: grandfather board " << fragIdGrandfather << " replaced by board " << candidate << std::endl;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kGrandfatherReplaced;
+			}
+			fragIdGrandfather = candidate;
+			found = true;
+			break;
+		}
+		// Misnumbered SSD files (DAQ; low-rate runs: one spill over several SSD files, or one file
+		// for the whole run): this subrun's SSD events seed against no board, or there are none. With SSDFromRun
+		// the run's SSD files (every Run<run>_<k>.dat next to this subrun's) are read as one stream (the SSD clock
+		// counts on through the run), cut at beam gaps (>= 1 s, or a step back), and each piece is seeded against
+		// the board. The best piece that seeds, with the SSD events from 2 s before it (the pre-beam trigger) to
+		// 1 s after it, replaces this subrun's SSD events, which are then seeded as usual. Timestamps are read
+		// first; only the chosen events keep their hits.
+		// No CAEN data in this spill but a spill of TRB3 data (the subrun before is near-empty):
+		// after a beamless spill the DAQ files the next spill's TRB3 data here, and the next subrun takes them
+		// (kTRB3FromNeighbour). Checked here: this file's TRB3 board with most triggers is seeded against the next
+		// file's CAEN. If it seeds, the TRB3 data are the next spill's (kTRB3ToNeighbour): no SSD from run (it would
+		// take the next subrun's own SSD file and build that spill a second time), no events. If it doesn't, or there
+		// is no next file, nothing is assumed. "No CAEN data": fewer CAEN triggers than 1 % of the TRB3's.
+		size_t nCAEN = 0, nTRB3 = 0;
+		artdaq::Fragment::fragment_id_t trb3Most = 0;
+		for(auto fragId : fCAENFragIds) nCAEN = std::max(nCAEN, boardTimes(fragId).size());
+		for(auto fragId : fTRB3FragIds) if(boardTimes(fragId).size() > nTRB3) { nTRB3 = boardTimes(fragId).size(); trb3Most = fragId; }
+		bool isTRB3ToNeighbour = false;
+		if(fReadCAENData && fReadTRB3Data && nTRB3 > 0 && 100 * nCAEN < nTRB3) {
+			auto nextCAEN = readNextCAENTimes();
+			if(nextCAEN.size() > 1) {
+				auto trb3Times = boardTimes(trb3Most);
+				auto [N_matched, timeOffset, scale] = seed("TRB3 board " + std::to_string(trb3Most) + " vs the next file's CAEN", nextCAEN, trb3Times);
+				isTRB3ToNeighbour = isGood(N_matched, trb3Times.size());
+				printf("No CAEN data: %zu CAEN vs %zu TRB3 triggers; TRB3 board %d vs the next file's CAEN (%zu triggers): matched %lu of %zu%s\n", nCAEN, nTRB3, trb3Most,
+				       nextCAEN.size(), (unsigned long)N_matched, trb3Times.size(), isTRB3ToNeighbour ? ": the TRB3 data are the next spill's, no events written here" : ": not the next spill's, kept");
+			} else
+				printf("No CAEN data: %zu CAEN vs %zu TRB3 triggers; no next file to check against, kept\n", nCAEN, nTRB3);
+		}
+		if(isTRB3ToNeighbour) {
+			fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ToNeighbour;
+			for(auto fragId : fTRB3FragIds) fSyncQuality.board(fragId).fileOffsetTo = +1;
+		}
+		if(fReadSSDData && fSSDFromRun && !isTRB3ToNeighbour && (ssdTimes.empty() || !found)) {
+			auto files = runSSDFiles();
+			struct RunEvent { uint64_t time; size_t file; size_t index; };
+			std::vector<RunEvent> runEvents;
+			for(size_t ifile = 0; ifile < files.size(); ++ifile) {
+				std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > events;
+				if(!readSSDFile(files[ifile].second, events)) continue;
+				for(size_t index = 0; index < events.size(); ++index) // the reader already skips the file's own marker
+					runEvents.push_back({events[index].first, ifile, index});
+			}
+			printf("SSD from run: %zu SSD files of run %d, %zu events\n", files.size(), fRun, runEvents.size());
+			const double beamGap = 1e9 / fBCOx; // ticks
+			// High BCO glitches: in late files of some low-rate runs some events seen only by FER1-3 carry a High BCO
+			// one off from FER0's, i.e. exactly 2^32 ticks (644.2 s) late or early. Cutting
+			// at them would split a spill; an event whose step from the previous one is +-2^32 plus less than a beam gap
+			// is put back here (fixSSDTimestamps masks the same events in the chosen piece: kMaskedSSDTime).
+			const int64_t highBCOStep = int64_t(1) << 32;
+			size_t nUnwrapped = 0;
+			for(size_t i = 1; i < runEvents.size(); ++i) {
+				const int64_t step = int64_t(runEvents[i].time - runEvents[i-1].time);
+				for(int64_t w : {highBCOStep, -highBCOStep})
+					if(step - w >= 0 && step - w < beamGap) { runEvents[i].time = uint64_t(int64_t(runEvents[i].time) - w); ++nUnwrapped; break; }
+			}
+			if(nUnwrapped > 0) printf("SSD from run: %zu events with a High BCO step of +-2^32 ticks put back\n", nUnwrapped);
+			std::vector<std::pair<size_t, size_t> > pieces; // [begin, end) in runEvents
+			for(size_t begin = 0; begin < runEvents.size(); ) {
+				size_t end = begin + 1;
+				while(end < runEvents.size() && runEvents[end].time >= runEvents[end-1].time && runEvents[end].time - runEvents[end-1].time < beamGap) ++end;
+				pieces.push_back({begin, end});
+				begin = end;
+			}
+			std::vector<artdaq::Fragment::fragment_id_t> boards = found ? std::vector<artdaq::Fragment::fragment_id_t>{fragIdGrandfather} : candidates;
+			for(auto candidate : boards) {
+				auto grand = boardTimes(candidate);
+				std::vector<double> grandTimes(grand.begin(), grand.end());
+				size_t best = pieces.size();
+				uint64_t bestMatched = 0;
+				for(size_t ipiece = 0; ipiece < pieces.size(); ++ipiece) {
+					auto [begin, end] = pieces[ipiece];
+					if(end - begin < 18) continue; // seedSync needs more than a 16-gap window
+					std::vector<double> piece;
+					for(size_t i = begin; i < end; ++i) piece.push_back(fBCOx * (runEvents[i].time - runEvents[begin].time));
+					auto [N_matched, timeOffset, scale] = seedSync(grandTimes, piece);
+					if(fVerbosity > 0) printf("SSD from run: piece %zu (SSD file %d, %zu events) vs board %d: matched %lu\n", ipiece, files[runEvents[begin].file].first, piece.size(), candidate, (unsigned long)N_matched);
+					if(isGood(N_matched, piece.size()) && N_matched > bestMatched) { best = ipiece; bestMatched = N_matched; }
+				}
+				if(best == pieces.size()) {
+					printf("SSD from run: no piece of the run's SSD stream seeds against board %d\n", candidate);
+					continue;
+				}
+				// the chosen piece, widened to 2 s before and 1 s after (same stream, no beam gap rule)
+				size_t begin = pieces[best].first, end = pieces[best].second;
+				const uint64_t firstTime = runEvents[begin].time, lastTime = runEvents[end-1].time;
+				while(begin > 0 && runEvents[begin-1].time <= runEvents[begin].time && firstTime - runEvents[begin-1].time <= 2e9 / fBCOx) --begin;
+				while(end < runEvents.size() && runEvents[end].time >= runEvents[end-1].time && runEvents[end].time - lastTime <= 1e9 / fBCOx) ++end;
+				// read the hits of the chosen events
+				std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > chosen;
+				for(size_t i = begin; i < end; ) {
+					size_t ifile = runEvents[i].file;
+					std::vector<std::pair<uint64_t, std::vector<emph::rawdata::SSDRawDigit> > > events;
+					readSSDFile(files[ifile].second, events);
+					for(; i < end && runEvents[i].file == ifile; ++i)
+						if(runEvents[i].index < events.size()) chosen.push_back(std::move(events[runEvents[i].index]));
+				}
+				auto oldDigits = std::move(fSSDRawDigits);
+				auto oldMasked = fSSDMasked;
+				fSSDRawDigits = std::move(chosen);
+				bool isJittery = fixSSDTimestamps();
+				std::vector<double> times;
+				for(size_t index = 1; index < fSSDRawDigits.size(); ++index)
+					times.push_back(fBCOx * fSSDRawDigits[index].first);
+				auto [N_matched, timeOffset, scale] = seed("SSD (from run) vs board " + std::to_string(candidate), grandTimes, times);
+				report("SSD (from run)", candidate, N_matched, timeOffset, scale, times.size());
+				if(!isGood(N_matched, times.size())) {
+					fSSDRawDigits = std::move(oldDigits);
+					fSSDMasked = std::move(oldMasked);
+					continue;
+				}
+				printf("SSD from run: this spill's SSD events (%zu) taken from SSD files %d-%d of run %d\n", fSSDRawDigits.size(),
+				       files[runEvents[begin].file].first, files[runEvents[end-1].file].first, fRun);
+				fSyncQuality.flags &= ~uint32_t(emph::dq::SyncQuality::kSSDTimestampMasked); // set for this subrun's own SSD events
+				if(isJittery) fSyncQuality.flags |= emph::dq::SyncQuality::kSSDTimestampMasked;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDFromRun;
+				fSyncQuality.board(ssdId).fileOffsetFrom = files[runEvents[pieces[best].first].file].first - fSubrun;
+				ssdTimes = std::move(times);
+				ssdOffset = timeOffset;
+				ssdScale = scale;
+				if(!found) {
+					if(candidate != fragIdGrandfather) {
+						std::cout << "Seed: grandfather board " << fragIdGrandfather << " replaced by board " << candidate << std::endl;
+						fSyncQuality.flags |= emph::dq::SyncQuality::kGrandfatherReplaced;
+					}
+					fragIdGrandfather = candidate;
+					found = true;
+				}
+				break;
+			}
+		}
+		// the SSDs seed against no board (not from the run either): choose the grandfather among the boards alone, so the
+		// boards are still seeded; the SSDs stay unseeded and are synced or left out later on their own (before, the board
+		// seeds were skipped too: SeedFailed with SSDNotSynced and BoardDropped; PRCheck 2026-12-02)
+		if(!found && !ssdTimes.empty())
+			for(auto candidate : candidates) {
+				if(!seedsMostBoards(candidate)) continue;
+				std::cout << "Seed: the SSDs seed against no board; grandfather board " << candidate << " chosen without them" << std::endl;
+				if(candidate != fragIdGrandfather) {
+					std::cout << "Seed: grandfather board " << fragIdGrandfather << " replaced by board " << candidate << std::endl;
+					fSyncQuality.flags |= emph::dq::SyncQuality::kGrandfatherReplaced;
+				}
+				fragIdGrandfather = candidate;
+				ssdTimes.clear(); // no SSD correction stored below
+				found = true;
+				break;
+			}
+		if(!found) {
+			std::cout << "Seed: no board works as grandfather, keeping board " << fragIdGrandfather << " unseeded" << std::endl;
+			fSyncQuality.flags |= emph::dq::SyncQuality::kSeedFailed;
+			return false;
+		}
+
+		fSyncQuality.board(fragIdGrandfather).isSeeded = true;
+		if(!ssdTimes.empty()) { // the SSD correction is stored under the grandfather's id
+			fTWCorr0[fragIdGrandfather] = ssdOffset;
+			fTWCorr1[fragIdGrandfather] = ssdScale;
+			fSyncQuality.board(ssdId).isSeeded = true;
+		}
+		auto grandTimes = boardTimes(fragIdGrandfather);
+		std::vector<artdaq::Fragment::fragment_id_t> unseededTRB3;
+		for(auto fragId : fFragId) {
+			if(fragId == fragIdGrandfather) continue;
+			auto childTimes = boardTimes(fragId);
+			auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " vs board " + std::to_string(fragIdGrandfather), grandTimes, childTimes);
+			report("board " + std::to_string(fragId), fragIdGrandfather, N_matched, timeOffset, scale, childTimes.size());
+			if(!isGood(N_matched, childTimes.size())) {
+				if(std::find(fTRB3FragIds.begin(), fTRB3FragIds.end(), fragId) != fTRB3FragIds.end())
+					unseededTRB3.push_back(fragId);
+				continue;
+			}
+			fTWCorr0[fragId] = timeOffset;
+			fTWCorr1[fragId] = scale;
+			fSyncQuality.board(fragId).isSeeded = true;
+		}
+
+		// Misfiled TRB3 data (DAQ): after beamless spills a subrun's file can hold the next spill's TRB3
+		// data, so this spill's are in the previous file, or none at all. A TRB3 board
+		// that doesn't seed here, or is missing here, takes the data of the first neighbouring file
+		// (previous, then next) that seeds against the grandfather.
+		bool needNeighbours = !unseededTRB3.empty() || fTRB3FragIds.empty();
+		for(size_t ineighbour = 0; needNeighbours && ineighbour < fTRB3Neighbours.size(); ++ineighbour) {
+			if(!readNeighbourTRB3(ineighbour)) continue;
+			auto& neighbour = fTRB3Neighbours[ineighbour];
+			for(auto fragId : neighbour.boards) {
+				bool isUnseeded = std::find(unseededTRB3.begin(), unseededTRB3.end(), fragId) != unseededTRB3.end();
+				bool isMissing = std::find(fFragId.begin(), fFragId.end(), fragId) == fFragId.end();
+				if(!isUnseeded && !isMissing) continue;
+				auto& neighbourTimes = neighbour.timestamps[fragId];
+				std::vector<uint64_t> childTimes(neighbourTimes.begin() + std::min<size_t>(1, neighbourTimes.size()), neighbourTimes.end());
+				auto [N_matched, timeOffset, scale] = seed("board " + std::to_string(fragId) + " (" + neighbour.label + " file)", grandTimes, childTimes);
+				report("board " + std::to_string(fragId) + " (" + neighbour.label + " file)", fragIdGrandfather, N_matched, timeOffset, scale, childTimes.size());
+				if(!isGood(N_matched, childTimes.size())) continue;
+
+				std::cout << "TRB3 board " << fragId << ": this spill's data taken from the " << neighbour.label << " file" << std::endl;
+				fTRB3RawDigits[fragId] = std::move(neighbour.digits[fragId]);
+				fFragTimestamps[fragId] = std::move(neighbourTimes);
+				if(isMissing) {
+					fFragId.push_back(fragId);
+					fTRB3FragIds.push_back(fragId);
+					fFragCounter[fragId] = 0;
+					fTWErr0[fragId] = INT_MAX;
+					fTWErr1[fragId] = INT_MAX;
+					fTWEdgeErr[fragId] = INT_MAX;
+				}
+				fTWCorr0[fragId] = timeOffset;
+				fTWCorr1[fragId] = scale;
+				fSyncQuality.board(fragId).isSeeded = true;
+				fSyncQuality.board(fragId).fileOffsetFrom = neighbour.fileOffset;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3FromNeighbour;
+				if(std::find(neighbour.shifted.begin(), neighbour.shifted.end(), fragId) != neighbour.shifted.end())
+					fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ClockShifted;
+				if(isUnseeded)
+					unseededTRB3.erase(std::find(unseededTRB3.begin(), unseededTRB3.end(), fragId));
+			}
+		}
+
+		for(auto fragId : fFragId)
+			if(!fSyncQuality.board(fragId).isSeeded)
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSeedFailed;
+		return true;
+	}
+
+	void Unpacker::setBoardDetectors() {
+		// Which detectors each board reads out (channel map), so that the data quality can say per
+		// event which detectors a dropped or degraded board takes with it. The first events are enough.
+		const size_t N_look = 50;
+		emph::cmap::EChannel echan;
+		for(auto fragId : fCAENFragIds) {
+			auto& status = fSyncQuality.board(fragId);
+			echan.SetBoardType(emph::cmap::V1720);
+			echan.SetBoard(fragId);
+			const auto& events = fWaveForms[fragId];
+			for(size_t index = 0; index < std::min(N_look, events.size()); ++index)
+				for(const auto& waveForm : events[index]) {
+					echan.SetChannel(waveForm.Channel());
+					if(!fChannelMap->IsValidEChan(echan)) continue;
+					auto detId = fChannelMap->DetChan(echan).DetId();
+					if(detId != emph::geo::NDetectors) status.detectors |= 1u << detId;
+				}
+		}
+		for(auto fragId : fTRB3FragIds) {
+			auto& status = fSyncQuality.board(fragId);
+			echan.SetBoardType(emph::cmap::TRB3);
+			const auto& events = fTRB3RawDigits[fragId];
+			for(size_t index = 0; index < std::min(N_look, events.size()); ++index)
+				for(const auto& digit : events[index]) {
+					echan.SetBoard(digit.GetBoardId());
+					echan.SetChannel(digit.GetChannel());
+					auto detId = fChannelMap->DetChan(echan).DetId();
+					if(detId != emph::geo::NDetectors) status.detectors |= 1u << detId;
+				}
+		}
+		if(fReadSSDData)
+			fSyncQuality.board(773).detectors = 1u << emph::geo::SSD;
+		// no TRB3 data at all: its detectors from the channel map
+		if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3Missing))
+			for(const auto& entry : fChannelMap->EChanMap()) {
+				emph::cmap::EChannel echannel = entry.first; // copies: EChannel/DChannel getters aren't const
+				emph::cmap::DChannel dchannel = entry.second;
+				if(echannel.BoardType() == emph::cmap::TRB3 && dchannel.DetId() != emph::geo::NDetectors)
+					fSyncQuality.missingDetectors |= 1u << dchannel.DetId();
+			}
+	}
+
+	void Unpacker::prepareEventSync() {
+		// Spill-wide masks, and the suspect spans of each used board in grandfather time (the events' time)
+		fLostDetectors = fSyncQuality.lostDetectors();
+		fPartialDetectors = fSyncQuality.partialDetectors();
+		fUsedDetectors = 0;
+		for(const auto& status : fSyncQuality.boards)
+			if(status.isUsed && (status.fragId != 773 || fSSDSynced)) fUsedDetectors |= status.detectors; // 773: the SSDs
+		fSuspectWindows.clear();
+		for(auto& [fragId, spans] : fSuspectSpans) {
+			const auto& status = fSyncQuality.board(fragId);
+			if(!status.isUsed) continue; // lost anyway
+			for(auto [start, end, flag] : spans) {
+				if(start == std::numeric_limits<int64_t>::min()) { // the whole spill
+					fSuspectWindows.emplace_back(start, end, status.detectors, flag);
+					continue;
+				}
+				auto toGrandfather = [&](int64_t time) {
+					return fragId == fragIdGrandfather ? time : int64_t(std::llround(fTWCorr0[fragId] + fTWCorr1[fragId] * time));
+				};
+				fSuspectWindows.emplace_back(toGrandfather(start), toGrandfather(end), status.detectors, flag);
+			}
+		}
+		// summary per board: number of windows and the time they cover (ms, grandfather time)
+		std::map<uint32_t, std::pair<size_t, double> > summary;
+		for(const auto& [start, end, detectors, flag] : fSuspectWindows) {
+			auto& [N_windows, covered] = summary[detectors];
+			++N_windows;
+			covered += start == std::numeric_limits<int64_t>::min() ? -1 : (end - start) * 1e-6;
+		}
+		for(const auto& [detectors, entry] : summary)
+			std::cout << "Sync windows for detectors 0x" << std::hex << detectors << std::dec << ": " << entry.first
+			          << " windows, " << entry.second << " ms" << std::endl;
+		if(fVerbosity > 0)
+			for(const auto& [start, end, detectors, flag] : fSuspectWindows)
+				std::cout << "  window 0x" << std::hex << detectors << std::dec << ": " << start * 1e-6 << " - " << end * 1e-6 << " ms" << std::endl;
+	}
+
+	void Unpacker::dropUnsyncedBoards() {
+		const uint32_t ssdId = 773; // SSDs' entry in the sync status
+		// After calibration, a board whose events mostly don't match the grandfather (data of another
+		// spill, broken timestamps) would only put wrong hits into the events: it is left out of the
+		// event building, with a message. The same for the SSDs (matched under the grandfather's id).
+		// Without this the fit of such a board has no points ("Fit data is empty") and the job crashes.
+		auto countMatched = [&](artdaq::Fragment::fragment_id_t idChild) {
+			return size_t(std::count_if(masks[idChild].begin(), masks[idChild].end(), [](int index) { return index != -1; }));
+		};
+		auto isSynced = [&](size_t N_matched, size_t N_child) {
+			return N_matched >= 3 && N_matched >= fMinMatchFraction * N_child;
+		};
+		std::vector<artdaq::Fragment::fragment_id_t> keptFragIds;
+		for(auto fragId : fFragId) {
+			size_t N_child = fFragTimestamps[fragId].size() > 1 ? fFragTimestamps[fragId].size() - 1 : 0; // first is a marker
+			size_t N_matched = fragId == fragIdGrandfather ? N_child : countMatched(fragId);
+			auto& status = fSyncQuality.board(fragId);
+			status.nEvents = N_child;
+			status.nMatched = N_matched;
+			if(fragId != fragIdGrandfather && !isSynced(N_matched, N_child)) {
+				std::cout << "Board " << fragId << " not synced (" << N_matched << " of " << N_child
+				          << " events matched to board " << fragIdGrandfather << "): left out of the events" << std::endl;
+				status.isUsed = false;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kBoardDropped;
+				continue;
+			}
+			keptFragIds.push_back(fragId);
+		}
+		fFragId = keptFragIds;
+
+		if(fReadSSDData) {
+			size_t N_child = fSSDRawDigits.size() > 1 ? fSSDRawDigits.size() - 1 : 0;
+			size_t N_matched = countMatched(fragIdGrandfather);
+			auto& status = fSyncQuality.board(ssdId);
+			status.nEvents = N_child;
+			status.nMatched = N_matched;
+			if(!isSynced(N_matched, N_child)) {
+				fSSDSynced = false;
+				status.isUsed = false;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDNotSynced;
+				std::cout << "SSDs not synced (" << N_matched << " of " << N_child
+				          << " events matched to board " << fragIdGrandfather << "): left out of the events" << std::endl;
+			}
+		}
+
+		// Coverage: share of the grandfather's events each synced readout has an entry for. Low coverage = data not
+		// recorded (dead time, a full buffer, recording stopped), unlike a readout left out above (data not placed).
+		const size_t N_grand = fSyncQuality.board(fragIdGrandfather).nEvents;
+		if(N_grand > 0) {
+			std::vector<uint32_t> readouts(fFragId.begin(), fFragId.end());
+			if(fReadSSDData && fSSDSynced) readouts.push_back(ssdId);
+			std::cout << "Coverage (of " << N_grand << " events of board " << fragIdGrandfather << "):";
+			for(auto id : readouts) {
+				if(id == fragIdGrandfather) continue;
+				const double coverage = double(fSyncQuality.board(id).nMatched) / N_grand;
+				std::cout << " " << (id == ssdId ? std::string("SSDs") : std::to_string(id)) << " " << std::round(1000 * coverage) / 10 << " %";
+				if(coverage < fMinCoverage) {
+					std::cout << " (low)";
+					fSyncQuality.flags |= emph::dq::SyncQuality::kLowCoverage;
+				}
+			}
+			std::cout << std::endl;
+		}
 	}
 
   /***************************************************************************/
@@ -577,14 +1641,51 @@ namespace rawdata {
 				time = std::round(fTWCorr0[idChild] + fTWCorr1[idChild] * time);
 		}
 
+		// Too few events to match (e.g. a beamless spill, a few triggers): compareGrandfather works on
+		// windows of 30 events and needs more on each side. No matches; dropUnsyncedBoards() leaves the
+		// board (or the SSDs) out
+		const size_t N_minEvents = 31 + 1; // + the spill-start marker
+		if(tsGrand.size() < N_minEvents || tsChild.size() < N_minEvents) {
+			std::cout << "Too few events to match (" << tsGrand.size() << " and " << tsChild.size() << " with the marker)" << std::endl;
+			masks[idChild].assign(fFragTimestamps[fragIdGrandfather].size(), -1);
+			return false;
+		}
+
 		// Ignore first event
 		tsGrand.erase(tsGrand.begin());
 		tsChild.erase(tsChild.begin());
 
 		masks[idChild].clear();
 		masks[idChild].push_back(-1);
-		// Find matches
-		auto remainder = compareGrandfather(tsGrand, tsChild, timeUncertainty);
+		// Find matches. A board (or the SSDs) with a line from the seed or an accepted fit is paired directly on that line:
+		// nearest grandfather event within +-timeUncertainty. The windowed cross-correlation (compareGrandfather) can lock
+		// onto false offsets in windows inside CAEN dead periods (high-rate spills), so it is used only without a line.
+		const bool hasLine = fSyncQuality.board(idChild == fragIdGrandfather ? uint32_t(773) : uint32_t(idChild)).isSeeded || fTWErr0[idChild] < INT_MAX;
+		std::vector<int> remainder;
+		if(fMatchOnLine && hasLine) {
+			// Centring check: residual-peak histograms per spill half (nothing applied); flag kCentringShift if the peak lies
+			// further from the line than the limit at spill start or end. Start / end = 0.5 % / 99.5 % of the child times:
+			// stray timestamps far outside the spill (or wrapped negative ones) would extrapolate the slope to nonsense.
+			if(fCentringCheck && !tsChild.empty()) {
+				double tRef = 0;
+				std::string log;
+				auto [delta, slope] = histCentre(tsGrand, tsChild, tRef, log);
+				std::vector<uint64_t> sorted(tsChild.begin(), tsChild.end());
+				const size_t iLo = sorted.size() / 200, iHi = sorted.size() - 1 - sorted.size() / 200;
+				std::nth_element(sorted.begin(), sorted.begin() + iLo, sorted.end()); const double tFirst = double(sorted[iLo]);
+				std::nth_element(sorted.begin(), sorted.begin() + iHi, sorted.end()); const double tLast = double(sorted[iHi]);
+				const double shiftFirst = delta + slope * (tFirst - tRef), shiftLast = delta + slope * (tLast - tRef);
+				const bool isSSD = idChild == fragIdGrandfather;
+				const double limit = isSSD ? fCentringLimitSSD : fCentringLimitBoard;
+				const bool flag = std::max(std::abs(shiftFirst), std::abs(shiftLast)) > limit;
+				printf("Centring check (%s): peak vs line %.1f ns at spill start, %.1f ns at end (limit %.0f ns)%s\n", isSSD ? "SSDs" : ("board " + std::to_string(idChild)).c_str(),
+				       shiftFirst, shiftLast, limit, flag ? ": FLAG CentringShift" : "");
+				if(fVerbosity > 0) std::cout << "  centring histograms:" << log << std::endl;
+				if(flag) fSyncQuality.flags |= emph::dq::SyncQuality::kCentringShift;
+			}
+			remainder = indexOfMatch(tsGrand, tsChild, timeUncertainty);
+		} else
+			remainder = compareGrandfather(tsGrand, tsChild, timeUncertainty);
 		masks[idChild].insert(masks[idChild].end(), remainder.begin(), remainder.end());
 
 		// because we ignored the first event, we need to +1 each matched index
@@ -677,13 +1778,31 @@ namespace rawdata {
 				fTWCorr1[fragId] = 1;
 				fTWErr0[fragId] = INT_MAX;
 				fTWErr1[fragId] = INT_MAX;
+				fTWEdgeErr[fragId] = INT_MAX;
 			}
 
-			if(fixSSDTimestamps())
-				std::cout << "SSDs are jittery" << std::endl;
+			if(fixSSDTimestamps()) {
+				std::cout << "SSDs are jittery: " << std::count(fSSDMasked.begin(), fSSDMasked.end(), true) << " timestamps kept only their lower 32 bits" << std::endl;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDTimestampMasked;
+			}
+
+			if(fixCAENTimestamps()) {
+				std::cout << "CAEN timestamps wrapped (31 bit x 8 ns), unwrapped" << std::endl;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kCAENWrapped;
+			}
+
+			if(fReadTRB3Data && !fixTRB3Timestamps(fFragTimestamps, fTRB3FragIds).empty())
+				fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3ClockShifted;
 
 			if(!determineGrandfather())
 				std::cout << "Unable to determine grandfather clock" << std::endl;
+
+			if(fSeedTimeSync)
+				seedTimeSync();
+			if(fReadTRB3Data && fTRB3FragIds.empty()) {
+				std::cout << "TRB3: no data for this spill" << (fTRB3Neighbours.empty() ? "" : " (also not in the neighbouring files)") << std::endl;
+				fSyncQuality.flags |= emph::dq::SyncQuality::kTRB3Missing;
+			}
 
 			if (!findMatches(100)) abort();
 			calcTimeWalkCorr();
@@ -692,88 +1811,203 @@ namespace rawdata {
 			findMatches(fragIdGrandfather, 100);
 			calcTimeWalkCorr(fragIdGrandfather);
 
-			// Noah's metric (checking precision of linear fit params)
+			// Noah's metric (checking precision of linear fit params): retry until the corrected time is
+			// known to within maxEdgeError at both ends of the spill (a tenth of the 100 ns match window).
+			// It used to ask for intercept error < 10 ns and slope error < 1e-9, which the SSDs never reach
+			// (43 ns jitter: slope error ~3e-9 at ~300 events; intercept taken at t = 0, far outside the
+			// spill when the SSD clock starts at a stray trigger) although they are known to < 7 ns.
+			const double maxEdgeError = 10; // ns
 			size_t maxTries = 10;
 			for(auto fragId : fFragId) {
 				size_t tries = 0;
-				while(fTWErr0[fragId] > 10 || fTWErr1[fragId] > 1e-9) {
-					if(tries++ >= maxTries){ std::cout << "Close Enough Metric: failed" << std::endl; break; }
+				while(fTWEdgeErr[fragId] > maxEdgeError) {
+					auto reportFailed = [&](const char* reason) {
+						if(fTWErr0[fragId] >= INT_MAX) { // never fitted (e.g. beamless spill, too few matched events): no errors to show
+							std::cout << "Close Enough Metric: " << (fragId == fragIdGrandfather ? std::string("SSDs") : "board " + std::to_string(fragId))
+							          << (fragId == fragIdGrandfather ? " have" : " has") << " no time-walk fit (too few matched events)" << std::endl;
+							return;
+						}
+						std::cout << "Close Enough Metric: failed for " << (fragId == fragIdGrandfather ? std::string("SSDs") : "board " + std::to_string(fragId))
+						          << " (" << reason << "): time error at the spill edges " << fTWEdgeErr[fragId] << " ns (limit " << maxEdgeError
+						          << "), intercept error " << fTWErr0[fragId] << " ns, slope error " << fTWErr1[fragId] << ", after " << tries << " passes" << std::endl;
+					};
+					if(tries >= maxTries){ reportFailed("too many passes"); break; }
+					++tries;
+					const double previousCorr0 = fTWCorr0[fragId], previousCorr1 = fTWCorr1[fragId];
 					findMatches(fragId, 100);
 					calcTimeWalkCorr(fragId);
+					// a pass that leaves the correction unchanged (no better fit) would only be repeated
+					// with identical inputs and results: stop (e.g. a board of another spill: 10 identical passes)
+					if(fTWCorr0[fragId] == previousCorr0 && fTWCorr1[fragId] == previousCorr1
+					   && fTWEdgeErr[fragId] > maxEdgeError) {
+						reportFailed("fit no longer improves");
+						break;
+					}
 				}
 			}
 
+			dropUnsyncedBoards();
+			setBoardDetectors();
+			fSyncQuality.grandfather = fragIdGrandfather;
+			prepareEventSync();
+			// Every entry's timestamp projected to the grandfather. The event building takes each board's entries in this
+			// time order; entries that are out of time order in the DAQ order are counted and flagged before sorting.
+			std::vector<std::vector<int64_t>> projTime(fFragId.size() + 1);
+			for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
+				const auto fragId = ifrag < fFragId.size() ? fFragId[ifrag] : ssdId;
+				const size_t size = ifrag < fFragId.size() ? fFragTimestamps[fragId].size() : (fSSDSynced ? fSSDRawDigits.size() : 0);
+				auto& t = projTime[ifrag];
+				t.resize(size);
+				for(size_t i = 0; i < size; ++i) {
+					if(fragId == ssdId) // SSD
+						t[i] = std::round(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[i].first);
+					else if(fragId != fragIdGrandfather) // CAEN and TRB3 children
+						t[i] = std::round(fTWCorr0[fragId] + fTWCorr1[fragId]*fFragTimestamps[fragId][i]);
+					else // grandfather
+						t[i] = fFragTimestamps[fragId][i];
+				}
+				size_t nUnordered = 0;
+				for(size_t i = 1; i < size; ++i)
+					if(t[i] < t[i-1]) ++nUnordered;
+				if(nUnordered > 0) {
+					std::cout << "Board " << fragId << ": " << nUnordered << " of " << size
+					          << " timestamps earlier than the one before them; taken in time order for the event building" << std::endl;
+					fSyncQuality.flags |= emph::dq::SyncQuality::kBoardTimesUnordered;
+				}
+			}
+			// Time-tag check of every CAEN board: an entry agrees when any other board (CAEN or TRB3) has an entry within
+			// boardAttachWindow, or an SSD frame lies within the SSD attach window. Where fewer than 20 % of 50 consecutive
+			// entries agree (clean data ~95 %, chance ~0.02 %), the board's time tag no longer follows the triggers
+			// (a time-tag break without a counter reset). Those stretches are marked
+			// CAENUnpinned (their entries end up in events of their own); nothing is moved. Any other board, not only the
+			// grandfather: the grandfather alone goes quiet at times (CAEN dead time at high rate, TRB3 missing), and every
+			// other board would look off the triggers there.
+			{
+				const size_t W = 50;
+				std::vector<std::pair<int64_t,size_t> > others; // (time, board index) of every used board's entries
+				for(size_t jfrag = 0; jfrag < fFragId.size(); ++jfrag)
+					for(auto time : projTime[jfrag]) others.emplace_back(time, jfrag);
+				std::sort(others.begin(), others.end());
+				std::vector<int64_t> ssd;
+				if(fSSDSynced) { ssd = projTime[fFragId.size()]; std::sort(ssd.begin(), ssd.end()); }
+				for(size_t ifrag = 0; ifrag < fFragId.size(); ++ifrag) {
+					const auto fragId = fFragId[ifrag];
+					if(std::find(fCAENFragIds.begin(), fCAENFragIds.end(), fragId) == fCAENFragIds.end()) continue;
+					const auto& status = fSyncQuality.board(fragId);
+					if(!status.isUsed) continue;
+					std::vector<int64_t> tb(projTime[ifrag]); std::sort(tb.begin(), tb.end());
+					if(tb.size() < W) continue;
+					if(others.size() == tb.size() && ssd.empty()) continue; // nothing to compare against (the only board, no SSDs)
+					std::vector<size_t> nOk(tb.size() + 1, 0); // prefix sums: entries with a partner on another board or the SSDs
+					for(size_t i = 0; i < tb.size(); ++i) {
+						bool ok = false;
+						for(auto it = std::lower_bound(others.begin(), others.end(), std::make_pair(tb[i] - fBoardAttachWindow, size_t(0)));
+						    it != others.end() && it->first <= tb[i] + fBoardAttachWindow; ++it)
+							if(it->second != ifrag) { ok = true; break; }
+						if(!ok) { // SSD frame B joins entry A when low <= tA - tB <= high
+							auto it = std::lower_bound(ssd.begin(), ssd.end(), tb[i] - fSSDAttachHigh);
+							ok = it != ssd.end() && *it <= tb[i] - fSSDAttachLow;
+						}
+						nOk[i+1] = nOk[i] + (ok ? 1 : 0);
+					}
+					std::vector<bool> off(tb.size(), false);
+					for(size_t s = 0; s + W <= tb.size(); ++s)
+						if((nOk[s+W] - nOk[s]) * 5 < W) std::fill(off.begin() + s, off.begin() + s + W, true);
+					size_t nOff = 0, nSpans = 0;
+					for(size_t i = 0; i < tb.size(); ) {
+						if(!off[i]) { ++i; continue; }
+						size_t j = i;
+						while(j < tb.size() && off[j]) ++j;
+						fSuspectWindows.emplace_back(tb[i], tb[j-1], status.detectors, emph::dq::EventSync::kCAENUnpinned);
+						nOff += j - i; ++nSpans; i = j;
+					}
+					if(nSpans > 0) {
+						fSyncQuality.board(fragId).nUnpinned += nSpans; // degradedDetectors() keys on it (CAF syncdegradeddets)
+						fSyncQuality.flags |= emph::dq::SyncQuality::kCAENResetUnpinned;
+						std::cout << "CAEN board " << fragId << ": " << nOff << " of " << tb.size() << " entries in " << nSpans
+						          << " stretches with no other board within " << fBoardAttachWindow
+						          << " ns and no SSD frame (time tag off the triggers): CAENUnpinned" << std::endl;
+					}
+				}
+			}
+			// a spill whose TRB3 data went to the next subrun recorded nothing of its own: that flag alone (no loss
+			// flags: nothing of this spill was dropped), every detector missing; the board entries keep what was read
+			if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour)) {
+				fSyncQuality.flags = emph::dq::SyncQuality::kTRB3ToNeighbour;
+				fSyncQuality.missingDetectors = 1u << emph::geo::SSD;
+				for(const auto& b : fSyncQuality.boards) fSyncQuality.missingDetectors |= b.detectors;
+			}
 			{// limit scope of punch card
 				std::cout << "Preparing punch card" << std::endl;
-				std::vector<std::list<size_t>> punchCards;
-				// Set up punch card for each CAEN, TRB3, and SSD
+				// Punch card of each CAEN, TRB3 and the SSDs: indices of the entries not yet in an event, in time order
+				std::vector<std::list<size_t>> punchCards(fFragId.size() + 1);
 				for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
-					auto fragId = ssdId;
-					auto size = fSSDRawDigits.size();
-					if(ifrag < fFragId.size()) {
-						fragId = fFragId[ifrag];
-						size = fFragTimestamps[fragId].size();
-					}
-					std::list<size_t> punchCard;
-					for(size_t index = 0; index < size; ++index)
-						punchCard.push_back(index);
-					punchCards.push_back(punchCard);
+					const auto& t = projTime[ifrag];
+					for(size_t index = 0; index < t.size(); ++index)
+						punchCards[ifrag].push_back(index);
+					punchCards[ifrag].sort([&t](size_t a, size_t b) { return t[a] < t[b]; }); // stable
 				}
+				// Attach windows: an entry B joins the event of A when lo <= tA - tB <= hi (ns). SSD frames come up to
+				// ~2 BCO ticks late (and some early) at high rate, so their window is asymmetric (SSD late = negative).
+				// SSD frames attached to a trigger with another trigger within fAmbiguousSSDDistance: owner not certain;
+				// attached, and the event's SSD marked degraded (EventSync kAmbiguousSSD).
+				fSSDAmbiguous.assign(fSSDSynced ? fSSDRawDigits.size() : 0, false);
+				size_t nAmbiguous = 0;
 
 				std::cout << "Time to stack the events" << std::endl;
-				// Iterate over list instead of all timestamps
 				for (size_t ifrag=0; ifrag <= fFragId.size(); ++ifrag) {
-
-					auto fragA = ssdId;
-					if(ifrag < fFragId.size())
-						fragA = fFragId[ifrag];
+					const auto fragA = ifrag < fFragId.size() ? fFragId[ifrag] : ssdId;
+					// per board: first entry that can still match (A goes up in time, so entries before it never can)
+					std::vector<std::list<size_t>::iterator> first(fFragId.size() + 1);
+					std::vector<int64_t> timesA(projTime[ifrag]); std::sort(timesA.begin(), timesA.end()); // neighbours of A
+					for (size_t jfrag=0; jfrag <= fFragId.size(); ++jfrag) first[jfrag] = punchCards[jfrag].begin();
 
 					for(auto it = punchCards[ifrag].begin(); it != punchCards[ifrag].end(); ++it) {
-						auto iA = *it; // index of time stamp to be checked
+						const auto iA = *it;
+						const int64_t tsA = projTime[ifrag][iA];
 						std::vector<std::pair<uint64_t,uint64_t>> event;
-						int64_t tsA;
-						// Project timestamp to grandfather
-						if(fragA == ssdId) // SSD
-							tsA = std::round(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[iA].first);
-						else if(fragA != fragIdGrandfather) // CAEN and TRB3 children
-							tsA = std::round(fTWCorr0[fragA] + fTWCorr1[fragA]*fFragTimestamps[fragA][iA]);
-						else // grandfather
-							tsA = fFragTimestamps[fragA][iA];
 						event.push_back(std::make_pair(fragA, iA));
 
 						for (size_t jfrag=ifrag + 1; jfrag <= fFragId.size(); ++jfrag) {
-							auto fragB = ssdId;
-							if(jfrag < fFragId.size())
-								fragB = fFragId[jfrag];
-
-							uint64_t best = 100;
-							for(auto jt = punchCards[jfrag].begin(); jt != punchCards[jfrag].end(); ++jt) {
-								auto iB = *jt; // index of time stamp to be checked
-								int64_t tsB;
-								// Project timestamp to grandfather
-								if(fragB == ssdId) // SSD
-									tsB = std::round(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[iB].first);
-								else if(fragB != fragIdGrandfather)
-									tsB = std::round(fTWCorr0[fragB] + fTWCorr1[fragB]*fFragTimestamps[fragB][iB]);
-								else
-									tsB = fFragTimestamps[fragB][iB];
-
-								// Adjust this resolution as needed
-								if(std::llabs(tsA - tsB) <= best) { // FOUND YOU
-									best = std::llabs(tsA - tsB);
-								} else if(best < 100) {
-									event.push_back(std::make_pair(fragB, iB-1));
-									// Remove element from punch card to indicate this event has been handled
-									punchCards[jfrag].erase(--jt);
-									break;
+							const auto fragB = jfrag < fFragId.size() ? fFragId[jfrag] : ssdId;
+							const int64_t lo = fragB == ssdId ? fSSDAttachLow : -fBoardAttachWindow, hi = fragB == ssdId ? fSSDAttachHigh : fBoardAttachWindow;
+							auto& card = punchCards[jfrag];
+							const auto& tB = projTime[jfrag];
+							while(first[jfrag] != card.end() && tsA - tB[*first[jfrag]] > hi) ++first[jfrag];
+							// closest entry inside the window
+							auto closest = card.end();
+							int64_t bestAbs = INT64_MAX;
+							for(auto jt = first[jfrag]; jt != card.end(); ++jt) {
+								const int64_t d = tsA - tB[*jt];
+								if(d < lo) break; // later entries are even further away
+								if(std::llabs(d) < bestAbs) { bestAbs = std::llabs(d); closest = jt; }
+							}
+							if(closest != card.end() && fragB == ssdId) {
+								auto lo2 = std::lower_bound(timesA.begin(), timesA.end(), tsA - fAmbiguousSSDDistance);
+								auto hi2 = std::upper_bound(timesA.begin(), timesA.end(), tsA + fAmbiguousSSDDistance);
+								if(hi2 - lo2 > 1) { // another trigger (entry of board A) within the distance
+									++nAmbiguous;
+									fSSDAmbiguous[*closest] = true;
 								}
+							}
+							if(closest != card.end()) {
+								event.push_back(std::make_pair(fragB, *closest));
+								// remove it from the punch card: this entry is in an event now
+								if(closest == first[jfrag]) first[jfrag] = card.erase(closest);
+								else card.erase(closest);
 							}
 						}
 						// After checking all other fragID's, push this event on the stack
 						eventStack.push_back(std::make_pair(tsA, event));
 					}
 				}
+				printf("SSD frames with another trigger within %ld ns: %zu (flag)\n", (long)fAmbiguousSSDDistance, nAmbiguous);
 			}
+			// the spill summary after the event building's checks, so its degraded detectors hold every event's
+			if(!fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour) && std::find(fSSDAmbiguous.begin(), fSSDAmbiguous.end(), true) != fSSDAmbiguous.end())
+				fSyncQuality.flags |= emph::dq::SyncQuality::kSSDAmbiguous;
+			std::cout << fSyncQuality << std::endl;
+			art::put_product_in_principal(std::make_unique<emph::dq::SyncQuality>(fSyncQuality), *outSR, "raw", "TimeSync");
 			// Difference of Differences Metric
 			for(auto fragId: fFragId) {
 				if(fragId == fragIdGrandfather) fragId = ssdId;
@@ -782,6 +2016,7 @@ namespace rawdata {
 			// Now we have our event stack for packing events (hard part is over?)
 			{// Getting some stats for events
 				size_t gotSSD = 0;
+				size_t gotSSDHits = 0; // SSD readout with at least one hit (many triggers have an empty one)
 				size_t gotALL = 0;
 				size_t eventCount = 0;
 				for(auto event : eventStack) {
@@ -790,8 +2025,10 @@ namespace rawdata {
 					bool triple[3] = {false,false,false};
 					for(const auto& attendee : event.second) {
 						//std::cout << attendee.first << "\t";
-						if(attendee.first == ssdId)
+						if(attendee.first == ssdId) {
 							triple[0] = true;
+							if(!fSSDRawDigits[attendee.second].second.empty()) gotSSDHits++;
+						}
 						else if(attendee.first < 10)
 							triple[1] = true;
 						else
@@ -805,7 +2042,61 @@ namespace rawdata {
 					//std::cout << std::endl;
 				}
 				std::cout << "Percentage events with SSD: " << 1.0*gotSSD/eventCount << std::endl;
+				std::cout << "Percentage events with SSD hits: " << 1.0*gotSSDHits/eventCount << std::endl;
 				std::cout << "Percentage events with All: " << 1.0*gotALL/eventCount << std::endl;
+
+				// Independent check of the sync: the V1720 header event counter numbers the triggers on every
+				// board (constant offset between boards), so the CAEN boards in one event must carry the same
+				// trigger once their offsets are taken out. (Boards reset mid-spill restart their counter.)
+				if(fCAENFragIds.size() > 1) {
+					auto counterDiff = [](uint64_t a, uint64_t b) { return int32_t(uint32_t((a - b) & 0xFFFFFF) << 8) >> 8; }; // 24-bit counter
+					artdaq::Fragment::fragment_id_t refBoard = fCAENFragIds[0];
+					for(auto fragId : fCAENFragIds)
+						if(fCAENEventCounter[fragId].size() > fCAENEventCounter[refBoard].size()) refBoard = fragId;
+					// each board's counter offset to the reference board, from the events with both
+					std::unordered_map<artdaq::Fragment::fragment_id_t, std::vector<int32_t> > counterDiffs;
+					for(const auto& event : eventStack) {
+						int64_t refIndex = -1;
+						for(const auto& attendee : event.second)
+							if(attendee.first == refBoard) refIndex = attendee.second;
+						if(refIndex < 0) continue;
+						for(const auto& attendee : event.second)
+							if(attendee.first != refBoard && fCAENEventCounter.count(attendee.first))
+								counterDiffs[attendee.first].push_back(counterDiff(fCAENEventCounter[attendee.first][attendee.second], fCAENEventCounter[refBoard][refIndex]));
+					}
+					std::unordered_map<artdaq::Fragment::fragment_id_t, int32_t> counterOffset = {{refBoard, 0}};
+					for(auto& [fragId, diffs] : counterDiffs) counterOffset[fragId] = std::lround(findMedian(diffs));
+					size_t N_checked = 0, N_agree = 0;
+					for(const auto& event : eventStack) {
+						std::vector<std::pair<uint64_t, int32_t> > caen; // counter, offset
+						for(const auto& attendee : event.second)
+							if(counterOffset.count(attendee.first))
+								caen.emplace_back(fCAENEventCounter[attendee.first][attendee.second], counterOffset[attendee.first]);
+						if(caen.size() < 2) continue;
+						++N_checked;
+						bool agree = true;
+						for(size_t k = 1; k < caen.size(); ++k)
+							if(counterDiff(caen[k].first, caen[0].first) != caen[k].second - caen[0].second) agree = false;
+						if(agree) ++N_agree;
+						else if(N_checked - N_agree <= 5) {
+							std::cout << "CAEN trigger-counter check: event " << event.first << " disagrees:";
+							for(const auto& attendee : event.second)
+								if(counterOffset.count(attendee.first))
+									std::cout << " board " << attendee.first << " hit " << attendee.second << " counter " << fCAENEventCounter[attendee.first][attendee.second] << " (offset " << counterOffset[attendee.first] << ")";
+							std::cout << std::endl;
+						}
+					}
+					std::cout << "CAEN trigger-counter check: " << N_agree << " of " << N_checked
+					          << " events with two or more CAEN boards carry the same trigger" << std::endl;
+				}
+			}
+
+			// not this subrun's spill (kTRB3ToNeighbour): its TRB3 data are the next spill's, which the next subrun
+			// builds complete (CAEN + its SSD file + these TRB3 data, kTRB3FromNeighbour); no events here, the
+			// subrun with its SyncQuality only
+			if(fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour)) {
+				std::cout << "TRB3 to the next subrun: " << eventStack.size() << " events not written (duplicates of the next subrun's spill)" << std::endl;
+				eventStack.clear();
 			}
 
 			std::cout << "Sorting event stack" << std::endl;
@@ -813,6 +2104,10 @@ namespace rawdata {
 			std::sort(eventStack.begin(), eventStack.end(), std::greater<>());
 
 			fIsFirst = false;
+			if(eventStack.empty() && fSyncQuality.hasFlag(emph::dq::SyncQuality::kTRB3ToNeighbour)) {
+				outE = nullptr; // run and subrun only; the next call ends the input
+				return true;
+			}
 		}
 
 		// Now with our event stack, we can pack events
@@ -841,20 +2136,36 @@ namespace rawdata {
 			art::Timestamp evtTime(event.first + fSpillTime.value());
 			outE = fSourceHelper.makeEventPrincipal(fRun, fSubrun, fEvtCount++, evtTime);
 
+			const int64_t eventTime = event.first;
+			uint32_t degradedHere = 0; // detectors degraded in this event only
+			uint16_t flagsHere = 0;    // EventSync flags of this event
+			bool hasBoard = false;     // a CAEN or TRB3 entry in the event
+			int64_t ssdTime = 0;       // grandfather time of the event's SSD frame (if hasSSD)
+			bool hasSSD = false;
+			uint32_t presentDetectors = 0; // detectors with an entry in this event
 			fPrevTS = event.first; // set this to guarantee at least one run through the loop
-			while(fPrevTS - event.first < 100) {
+			// Stack entries with the same time form one art event. The event building already attaches every board's entry
+			// within its window, so no time window is applied here. (The former test `fPrevTS - event.first < 100` is unsigned
+			// and the stack is taken in increasing time, so it was true only for equal times: same behaviour.)
+			while(event.first == fPrevTS) {
 				eventStack.pop_back(); // remove event from stack
 				fPrevTS = event.first;
 				for(auto attendee : event.second) {
 					auto fragId = attendee.first;
 					auto index = attendee.second;
+					presentDetectors |= fSyncQuality.board(fragId).detectors;
 					if(fReadSSDData && fragId == ssdId) { // SSD
+						if(index < fSSDMasked.size() && fSSDMasked[index]) { degradedHere |= 1u << emph::geo::SSD; flagsHere |= emph::dq::EventSync::kMaskedSSDTime; }
+						if(index < fSSDAmbiguous.size() && fSSDAmbiguous[index]) { degradedHere |= 1u << emph::geo::SSD; flagsHere |= emph::dq::EventSync::kAmbiguousSSD; } // owner not certain
+						ssdTime = std::llround(fTWCorr0[fragIdGrandfather] + fTWCorr1[fragIdGrandfather]*fBCOx*fSSDRawDigits[index].first); // as in the event building
+						hasSSD = true;
 						auto & ssdDigs = fSSDRawDigits[index].second;
 						for (auto ssdDig : ssdDigs) {
 							auto tssdDig(ssdDig);
 							evtSSDRawDigits->push_back(tssdDig);
 						}
 					} else if (fReadCAENData && fWaveForms.count(fragId)) {
+						hasBoard = true;
 						emph::cmap::FEBoardType boardType = emph::cmap::V1720;
 						int boardNum = fragId;
 						emph::cmap::EChannel echan;
@@ -870,6 +2181,7 @@ namespace rawdata {
 							evtWaveForms[dchan.DetId()]->push_back(tdig);
 						}
 					} else if (fReadTRB3Data && fTRB3RawDigits.count(fragId)) {
+						hasBoard = true;
 						emph::cmap::FEBoardType boardType = emph::cmap::TRB3;
 						emph::cmap::EChannel echan;
 						echan.SetBoardType(boardType);
@@ -889,6 +2201,40 @@ namespace rawdata {
 				if(eventStack.empty()) break;
 				event = eventStack.back(); // look at next event!
 			}
+
+			// time-sync record of this event
+			auto eventSync = std::make_unique<emph::dq::EventSync>();
+			eventSync->notSyncedDetectors = fLostDetectors;
+			eventSync->degradedDetectors = fPartialDetectors | degradedHere;
+			if(fPartialDetectors) flagsHere |= emph::dq::EventSync::kPartialReadout;
+			for(const auto& [start, end, detectors, flag] : fSuspectWindows)
+				if(eventTime >= start && eventTime <= end) { eventSync->degradedDetectors |= detectors; flagsHere |= flag; }
+			if(hasSSD && !hasBoard) flagsHere |= emph::dq::EventSync::kSSDOnly;
+			if(hasSSD && hasBoard) {
+				const int64_t offset = eventTime - ssdTime; // SSD late = negative, as the attach window
+				eventSync->ssdOffset = int16_t(std::clamp<int64_t>(offset, INT16_MIN + 1, INT16_MAX));
+				if(offset < fSSDAlignedLow) flagsHere |= emph::dq::EventSync::kSSDLate;
+				if(offset > fSSDAlignedHigh) flagsHere |= emph::dq::EventSync::kSSDEarly;
+			}
+			eventSync->missingDetectors = fUsedDetectors & ~presentDetectors;
+			eventSync->flags = flagsHere;
+			auto toGap = [](int64_t gap) { return int32_t(std::min<int64_t>(gap, emph::dq::EventSync::kNoTrigger)); };
+			if(fHavePrevEvent) eventSync->dtPrevTrigger = toGap(eventTime - fPrevEventTime);
+			if(!eventStack.empty()) eventSync->dtNextTrigger = toGap(eventStack.back().first - eventTime);
+			fPrevEventTime = eventTime;
+			fHavePrevEvent = true;
+			++fEventSyncCount;
+			if(eventSync->missingDetectors) ++fEventMissingAny;
+			if(eventSync->missingDetectors & (1u << emph::geo::SSD)) ++fEventMissingSSD;
+			for(size_t bit = 0; bit < fEventFlagCounts.size(); ++bit)
+				if(flagsHere & (1u << bit)) ++fEventFlagCounts[bit];
+			if(eventStack.empty()) { // last event of the spill: per-event flag summary
+				static const char* names[] = {"PartialReadout", "AmbiguousSSD", "MaskedSSDTime", "CAENResetGap", "CAENUnpinned", "SSDLate", "SSDEarly", "SSDOnly"};
+				std::cout << "EventSync: " << fEventSyncCount << " events;";
+				for(size_t bit = 0; bit < sizeof(names)/sizeof(names[0]); ++bit) std::cout << " " << names[bit] << " " << fEventFlagCounts[bit];
+				std::cout << "; missing: SSD " << fEventMissingSSD << ", any " << fEventMissingAny << std::endl;
+			}
+			put_product_in_principal(std::move(eventSync), *outE, "raw", "TimeSync");
 
 			// Write out event data
 			if (!evtSSDRawDigits->empty())

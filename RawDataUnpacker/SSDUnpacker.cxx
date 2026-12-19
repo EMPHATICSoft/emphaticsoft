@@ -25,8 +25,9 @@ namespace emph {
       bool start_flag = true;
       bool isFirst = first;
       
-      while (!file_handle.eof()) {
-        file_handle.read((char*)(&rawdata_buffer), kDataSize);	
+      // Read in the loop condition: a failed read (end of file) ends the loop. With while (!eof()) the failed
+      // read at the end of each file left the previous word in the buffer, decoded as one junk hit.
+      while (file_handle.read((char*)(&rawdata_buffer), kDataSize)) {
         if (rawdata_buffer == kOnes) { // mark the start of a new event
 	  if (isFirst) {
 	    // at start of file, skip this first marker
@@ -41,7 +42,7 @@ namespace emph {
 	  // read the bco clock time at the start of each event
 	  // we call an extra read here since the first data block of the event is unused
 	  start_flag = false;
-	  file_handle.read((char*)(&bco), kDataSize);
+	  if (!file_handle.read((char*)(&bco), kDataSize)) bco = 0;
 	  continue;
 	}
 	else {

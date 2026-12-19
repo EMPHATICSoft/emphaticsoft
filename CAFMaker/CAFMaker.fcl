@@ -10,6 +10,7 @@ standard_cafmaker:{
     ArichIDLabel:      "arichreco"
     BACkovHitLabel:    "backovreco"
     DataQualLabel:     "dataqual"
+    SyncQualLabel:     "raw:TimeSync"
     GasCkovHitLabel:   "gasckovreco"
     LineSegLabel:      "maketracksegments"
     SpacePointLabel:   "maketracksegments"
@@ -17,8 +18,10 @@ standard_cafmaker:{
     SSDHitLabel:       "geantgen" #dah
     SSDRawLabel:       "raw:SSD"
     TrackLabel:        "makesingletracks"
+    KTrackLabel:        "singletrackKalman"
     TrackSegmentLabel: "maketracksegments"
     VertexLabel:       "makeprimaryvertex"
+    KVertexLabel:       "primaryvertexKalman"
 
     GetMCTruth:    true #use for creating MC CAF's
     GetMCHits:     true

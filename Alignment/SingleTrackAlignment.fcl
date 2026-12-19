@@ -9,6 +9,7 @@ standard_singletrackalignment:
   TrackSegLabel:      "maketracksegments" #"makesingletracksforalign"
   TrackLabel:         "makesingletracks"
   Upstream:           false
+  MaxEvents:          -1    # stop after this many accepted events; -1 = no limit
 }
 
 END_PROLOG
