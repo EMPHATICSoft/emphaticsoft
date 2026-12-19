@@ -20,6 +20,8 @@
 #include "SingleTrackAlignment.fcl"
 #include "MakePrimaryVertex.fcl"
 
+#include "SSDEfficiency.fcl"
+#include "SSDBadChannel.fcl"
 
 process_name: CAF
 
@@ -29,7 +31,11 @@ services:
   TFileService: { fileName: "%ifb_reco_cafmaker_hist.root" closeFileFast: false }
   scheduler: { wantSummary: false }
   TimeTracker: {}
-  @table::standard_services
+  @table::data_services
+
+  @table::sim_services
+  SSDEfficiencyService: @local::data_ssdefficiency
+  SSDBadChannelService: @local::standard_ssdbadchannel
 
   IFBeam:{}
 }
@@ -69,12 +75,10 @@ physics:
 
   makecaf:   [
                rawSSD, rawARICH, raw, 
-	       dataqual, spillinfo, arichcluster, clust,
-               maketracksegments, makesingletracks, arichring, arichreco, makeprimaryvertex, #singletrackalignment,
-              # adcreco, backovreco, gasckovreco,
+	       dataqual, spillinfo, clust,
+	       maketracksegments, makesingletracks, makeprimaryvertex,
                cafmaker
              ]
 
 }
 physics.producers.clust.FillTTree: false
-physics.producers.cafmaker.GetMCTruth: true #include when producing MC CAF's
