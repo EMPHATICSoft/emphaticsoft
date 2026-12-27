@@ -155,10 +155,13 @@ namespace runhist{
       _calibVer=1;
     }
     else if(_runNumber > 605 && _runNumber <= 1386){
-      _geoFile=file_path+"Geometry/phase1b.gdml";
+      _geoFile=file_path+"Geometry/dsphase1b.gdml";
       _chanFile=file_path+"ChannelMap/ChannelMap_Jun22.txt";
-      _ssdAlignFile=file_path+"Align/SSDAlign_1b.txt";
-      _ssdAlignFile=file_path+"SSDEfficiency/SSDEff_1b.txt";
+      // honor the AlignFilename override from RunHistory.fcl, as for phase 1c
+      if (!_useFixedAlignFile || _ssdAlignFile.empty())
+	_ssdAlignFile=file_path+"Align/SSDAlign_1b.txt";
+      // (v07.04.00 set _ssdAlignFile a second time here, to SSDEfficiency/SSDEff_1b.txt, a file that does not
+      // exist; that replaced the alignment file of every Phase 1b run. There is no Phase 1b efficiency file.)
       _calibVer=2;
     }
     else if(_runNumber >= 2000){
