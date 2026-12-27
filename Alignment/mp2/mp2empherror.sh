@@ -50,14 +50,15 @@ while IFS=' ' read -r label par c3 c4 c5 c6; do
     c5=0
   fi
 
-  if [ ${label: -1} -eq 1 ]; then 
-    dx=$(awk "BEGIN { print 1.*$c5 }")
+  # fixed-point output: adderrors.sh adds these with bc, which cannot read 1e-05 notation
+  if [ ${label: -1} -eq 1 ]; then
+    dx=$(awk "BEGIN { printf \"%.10f\", 1.*$c5 }")
     c=$((c+1))
   elif [ ${label: -1} -eq 2 ]; then
-    dy=$(awk "BEGIN { print 1.*$c5 }")
+    dy=$(awk "BEGIN { printf \"%.10f\", 1.*$c5 }")
     c=$((c+1))
   elif [ ${label: -1} -eq 3 ]; then
-    dz=$c5
+    dz=$(awk "BEGIN { printf \"%.10f\", $c5 }")
     c=$((c+1))
   else 
     dphi=$(awk -v var1=$c5 'BEGIN { printf "%.10f\n", 180/3.14159265359*var1 }')

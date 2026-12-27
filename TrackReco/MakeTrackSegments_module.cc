@@ -173,6 +173,16 @@ namespace emph {
   void emph::MakeTrackSegments::produce(art::Event& evt) {
     tsv.clear();
     spv.clear();
+    // start every event clean: these hold pointers into the previous event's
+    // products, which are gone if that event ended early
+    clusters.clear();
+    linesegments.clear();
+    cl_group.clear();
+    ls_group.clear();
+    clustMapAtLeastOne.clear();
+    sp1.clear();
+    sp2.clear();
+    sp3.clear();
 
     std::unique_ptr<std::vector<rb::LineSegment>> linesegv(new std::vector<rb::LineSegment>);
     std::unique_ptr<std::vector<rb::SpacePoint>> spacepointv(new std::vector<rb::SpacePoint>);
@@ -208,6 +218,7 @@ namespace emph {
         if (!clustH->empty()) {
           hasclusters++;
           rb::LineSegment lineseg_tmp = rb::LineSegment();
+          bool badStrip = false;
 
           for (size_t idx = 0; idx < clustH->size(); ++idx) {
             const rb::SSDCluster& clust = (*clustH)[idx];
@@ -215,18 +226,20 @@ namespace emph {
             clusters.push_back(&clust);
             lineseg_tmp.SetSSDInfo(clust.Station(),clust.Plane(),clust.Sensor(),clust.MaxStrip());
             linesegments.push_back(lineseg_tmp);
-            if (clust.AvgStrip() > 640) {
-              throw art::Exception(art::errors::InvalidNumber)
-              << "Skipping nonsense: cluster strip number > 640 "
-              << ".\n";
-	      abort(); }
+            // corrupted SSD words decode to strips outside 0-639: skip track finding for this event
+            if (clust.AvgStrip() < 0 || clust.AvgStrip() >= 640) {
+              mf::LogWarning("MakeTrackSegments") << "Skipping event " << fEvtNum
+                << ": cluster strip number " << clust.AvgStrip() << " outside 0-639";
+              badStrip = true;
+              break;
+            }
             if (dgm->Map()->SSDClusterToLineSegment(clust,linesegments[idx])){
               linesegv->push_back(linesegments[idx]); 
 	    }
             else
               std::cout<<"Couldn't make line segment from Cluster?!?"<<std::endl; 
 	  }
-          if (clusters.size() < fMaxClust){
+          if (!badStrip && clusters.size() < fMaxClust){
             usableclust++;
 
             cl_group.resize(nStations);
