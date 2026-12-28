@@ -24,8 +24,12 @@ namespace adcu{
     ///                  taken from the waveform itself.  0 (the default) keeps
     ///                  the historical behaviour: the window always comes from
     ///                  the SignalTime map.
+    /// \param anchorTime sample to build the window around when this channel
+    ///                  has no qualifying edge of its own, e.g. the hit time of
+    ///                  a sister PMT read out on the same board.  -1 (the
+    ///                  default) falls back to the SignalTime map as before.
     ADCUtils(const emph::rawdata::WaveForm&, const emph::st::SignalTime&, const int&, const int&,
-             const int& slopeMin = 0);
+             const int& slopeMin = 0, const int& anchorTime = -1);
     ~ADCUtils() {}; //Destructor
 
   private:
@@ -34,6 +38,7 @@ namespace adcu{
     int _exptime;      ///< expected hit sample from the SignalTime map
     int _hittime;      ///< sample the window is actually built around
     bool _selftimed;   ///< true if _hittime came from the waveform, not the map
+    bool _anchored;    ///< true if _hittime came from anchorTime (no own edge)
     float _baseline;
     float _time;
     float _charge;
@@ -44,6 +49,7 @@ namespace adcu{
     const float ExpectedTime() const { return _exptime; }
     const int HitTime() const { return _hittime; }
     const bool IsSelfTimed() const { return _selftimed; }
+    const bool IsAnchored() const { return _anchored; }
     const float Baseline() const { return _baseline; }
     const float Time() const { return _time; }
     const float Charge() const { return _charge; }

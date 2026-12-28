@@ -19,6 +19,7 @@
 #include "Geometry.fcl"
 #include "MagneticField.fcl"
 #include "RunHistory.fcl"
+#include "NoiseRemover.fcl"
 #include "BeamGen.fcl"
 #include "G4Gen.fcl"
 
@@ -53,7 +54,7 @@ services:
   # TFileService holds the CAF tree + all monitoring histos. EmptyEvent has no
   # input file, so %ifb is empty -- give it an explicit name (override per job
   # on the grid, e.g. services.TFileService.fileName).
-  TFileService:          { fileName: "mc_g4_to_caf_hist_pions.root" closeFileFast: false }
+  TFileService:          { fileName: "" closeFileFast: false }
   scheduler:             { wantSummary: false }
   TimeTracker:           {}
 
@@ -62,23 +63,19 @@ services:
   MagneticFieldService:  @local::standard_magfield
   RunHistoryService:     @local::standard_runhistory
   SSDEfficiencyService: @local::data_ssdefficiency
+  NoiseRemoverService: @local::standard_ringnn
   IFBeam:                {}
 }
 
 services.AlignService.IsDisabled: true
+services.TFileService.fileName: "CHANGE_THIS"
 
-# Use ONE geometry across gen/digi/reco -- same GDML the digitization step used.
-# NOTE: this path is user-specific; point it at your release's
-#       ConstBase/Geometry/phase1c_Graphite_ARICHalignConst.gdml
-#services.RunHistoryService.LoadFromDB: false
-#services.GeometryService.GetGDMLFromRunHistory: false
-#services.GeometryService.GDMLFile: "/exp/emph/app/users/manueld/Apr26/emphaticsoft/ConstBase/Geometry/phase1c_Graphite.gdml"
-# Start each new event empty (generation).
+
 source:
 {
   module_type: EmptyEvent 
   maxEvents:   1000        # override with -n on the command line / grid
-  firstRun:    2408
+  firstRun:    2593
   firstSubRun: 1
 }
 
@@ -131,11 +128,11 @@ physics:
   trigger_paths: [ fullchain ]
 }
 
-physics.producers.generator.UseRunHistory: false
 physics.producers.generator.particleType: "mix"
-physics.producers.generator.pzDist: "flat"
-physics.producers.generator.PMean: 6
-physics.producers.generator.Psigma: 4
+physics.producers.generator.UseRunHistory: true
+physics.producers.generator.compositionFile: "BeamComposition_MTest_pos.txt"
+physics.producers.generator.compositionAllowClamp: false
+physics.producers.generator.kaonFracOfPK: 0.1
 
 #physics.producers.rawARICH.IncludeNoise: false
 
@@ -149,7 +146,6 @@ physics.producers.arichreco.LabelTracks: "singletrackKalman"
 physics.producers.arichring.LabelTracks: "singletrackKalman"
 
 physics.producers.cafmaker.GetMCTruth: true       # store truth in the CAF
-physics.producers.cafmaker.CAFFilename: "caf_flat.root"
 # ----------------------------------------------------------------------------
 # Optional: also keep the intermediate art event file (digi + reco products).
 # Uncomment this block and add `end_paths: [ stream1 ]` inside physics above.

@@ -1,0 +1,25 @@
+# Fermilab MTest positive secondary beam composition vs nominal beam momentum.
+# Digitized 2026-12-15 from the "Percentage vs Beam Energy" plot (circles only;
+# the unlabeled square markers at 8 and 12 GeV are NOT included).
+# Pixel readout precision ~0.3%; source values look rounded to ~1%, so treat as +-1-2% systematic.
+# Values marked (*) were partly hidden behind another marker and are inferred.
+# Rows need not sum to exactly 100: BeamGen renormalises each row.
+# Kaons are NOT separated from protons in the source; BeamGen splits the
+# p+K column with the fcl parameter kaonFracOfPK.
+# Table starts at 6 GeV: lower momenta need compositionAllowClamp: true (uses the 6 GeV row).
+# Kaons: should be at most ~15%, @8 GeV  ~10%
+#
+# P_GeV   e+      pi+     p+K
+  6       70.0    24.3     5.1
+  8       54.2    37.2     7.6
+ 10       44.4    44.3    11.3   # e+ (*) hidden under pi+ marker; set so row sums to 100
+ 12       31.4    52.0    14.2   # pi+ (*) hidden under a square marker; row sums to 97.6
+ 16       23.0    59.2    18.1
+ 20       13.1    62.9    24.3
+ 24        9.3    60.9    30.2
+ 32        6.3    57.1    37.2
+ 40        0.0    50.0    50.0   # pi+ (*) hidden under p+K marker
+ 50        0.0    30.1    69.9
+ 60        0.0    19.2    80.9
+ 66        0.0    14.2    85.9
+ 120	   0.0    0.0     100.  #kaon fraction = 0 

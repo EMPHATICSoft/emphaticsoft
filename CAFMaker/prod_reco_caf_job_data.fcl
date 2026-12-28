@@ -15,7 +15,7 @@
 #include "MakeSingleTracks.fcl"
 #include "SingleTrackKalmanReco.fcl"
 #include "MakePrimaryVertex.fcl"
-
+#include "NoiseRemover.fcl"
 #include "SSDBadChannel.fcl"
 
 process_name: CAF
@@ -29,7 +29,7 @@ services:
   @table::data_services
 
   SSDBadChannelService: @local::standard_ssdbadchannel
-
+  NoiseRemoverService: @local::standard_ringnn
   IFBeam:{}
 }
 
@@ -80,6 +80,7 @@ physics:
 }
 
 physics.producers.adcreco.BACkov_slopemin: 10
+physics.producers.adcreco.BACkov_anchor: true
 physics.producers.adcreco.GasCkov_slopemin: 12
 physics.producers.clust.FillTTree: false
 

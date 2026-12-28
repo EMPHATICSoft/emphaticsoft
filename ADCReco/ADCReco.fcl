@@ -20,15 +20,18 @@ standard_adcreco:
   T0_high: 40
 
   Trigger_slopemin: 0
-  GasCkov_slopemin: 12
-  BACkov_slopemin:  10
+  GasCkov_slopemin: 0
+  BACkov_slopemin:  0
   LGCalo_slopemin:  0
   T0_slopemin:      0
+
+  BACkov_anchor:     false  # no-edge BACkov channels integrate at the BACkov hit time, not the map
+  BACkov_anchorchan: 5      # reference PMT (detector channel), the high-index one
 
   DumpWaveforms:  false
   DumpDetectors: [ "all" ]  # or a subset, e.g. [ "GasCkov", "BACkov" ]
   NWvfmEvents:    20        # single-event histograms for the first N events
-  WvfmTree:       false      # fill V1720WvfmTree
+  WvfmTree:       true      # fill V1720WvfmTree
 }
 
 END_PROLOG

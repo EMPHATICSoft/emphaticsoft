@@ -22,6 +22,8 @@
 #include "art/Framework/Services/Registry/ServiceHandle.h"
 #include "messagefacility/MessageLogger/MessageLogger.h"
 #include "cetlib/search_path.h"
+#include "cetlib/filesystem.h"
+#include "cetlib_except/exception.h"
 #include "art/Framework/Core/ModuleMacros.h"
 
 #include "Simulation/Particle.h"
@@ -42,7 +44,11 @@
 #include <vector>
 #include <map> 
 #include <memory> 
-#include <cmath> 
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <cstdlib>
 
 namespace emph {
 
@@ -62,6 +68,9 @@ namespace emph {
     void        GetPXYHist();
     void        GetSlicedHists(int runNum);
     void        GetPID();
+    void        ReadComposition();
+    void        SetComposition();
+    int         PickMixPID();
 
     bool        fUseRunHistory;
     int         fPID;
@@ -98,7 +107,14 @@ namespace emph {
     std::string fPXYHistName;
     std::string fParticleType;
 
-    TH2D*       fXYHist;  
+    // particleType "mix": optional momentum-dependent composition table
+    std::string fCompositionFile;      // empty -> legacy 1/3 p / pi+ / K+ mix
+    double      fKaonFracOfPK;         // K+ share of the table's p+K column
+    bool        fCompositionAllowClamp;// allow |PMean| outside the table range
+    std::vector<double> fCompP, fCompE, fCompPi, fCompPK; // table rows
+    double      fFracE, fFracPi, fFracP, fFracK;          // at current |PMean|
+
+    TH2D*       fXYHist;
     TH2D*       fPXYHist;
 
     // Member variables for the slicing method
@@ -143,7 +159,7 @@ namespace emph {
   /***************************************************************************/
   void BeamGen::configure(fhicl::ParameterSet const& ps)
   {
-    fUseRunHistory = ps.get<bool>("UseRunHistory","false");
+    fUseRunHistory = ps.get<bool>("UseRunHistory","true");
     fZstart        = ps.get<double>("Zstart", -200.); //cm 
     fZref          = ps.get<double>("Zref", 0.); //cm; only used in Sliced mode
     fPZDist        = ps.get<std::string>("pzDist","Gauss");
@@ -186,6 +202,94 @@ namespace emph {
     fPYsigma        = ps.get<double>("PYsigma",0.);
 
     fParticleType = ps.get<std::string>("particleType","unknown");
+
+    fCompositionFile       = ps.get<std::string>("compositionFile","");
+    fKaonFracOfPK          = ps.get<double>("kaonFracOfPK",-1.);
+    fCompositionAllowClamp = ps.get<bool>("compositionAllowClamp",false);
+    fFracE = 0.; fFracPi = 1./3.; fFracP = 1./3.; fFracK = 1./3.; // legacy mix
+    if (fParticleType == "mix" && !fCompositionFile.empty()) ReadComposition();
+  }
+
+  /***************************************************************************/
+
+  void BeamGen::ReadComposition()
+  {
+    if (fKaonFracOfPK < 0. || fKaonFracOfPK > 1.)
+      throw cet::exception("BeamGen") << "compositionFile is set, so kaonFracOfPK (K+ share of the "
+                                      << "p+K column, 0-1) must be set explicitly.\n";
+
+    std::string path = fCompositionFile;
+    if (!cet::file_exists(path)) {
+      const char* srcDir = getenv("CETPKG_SOURCE");
+      if (srcDir) path = srcDir + std::string("/G4EMPH/") + fCompositionFile;
+    }
+    std::ifstream in(path);
+    if (!in) throw cet::exception("BeamGen") << "Cannot open composition file " << fCompositionFile << "\n";
+
+    std::string line;
+    while (std::getline(in, line)) {
+      auto hash = line.find('#');
+      if (hash != std::string::npos) line.erase(hash);
+      std::istringstream ss(line);
+      double p, e, pi, pk;
+      if (!(ss >> p >> e >> pi >> pk)) continue; // blank / comment line
+      if (!fCompP.empty() && p <= fCompP.back())
+        throw cet::exception("BeamGen") << "Composition file rows must be in increasing momentum ("
+                                        << p << " after " << fCompP.back() << ")\n";
+      fCompP.push_back(p); fCompE.push_back(e); fCompPi.push_back(pi); fCompPK.push_back(pk);
+    }
+    if (fCompP.empty()) throw cet::exception("BeamGen") << "No rows read from " << path << "\n";
+    mf::LogInfo("BeamGen") << "Read " << fCompP.size() << " composition rows from " << path;
+  }
+
+  /***************************************************************************/
+
+  void BeamGen::SetComposition()
+  {
+    if (fParticleType != "mix" || fCompP.empty()) return;
+
+    if (fPmean < 0.)
+      throw cet::exception("BeamGen") << "compositionFile describes a positive beam; PMean = " << fPmean << "\n";
+
+    double p = std::fabs(fPmean);
+    if (p < fCompP.front() || p > fCompP.back()) {
+      if (!fCompositionAllowClamp)
+        throw cet::exception("BeamGen") << "PMean " << p << " GeV/c is outside the composition table ["
+                                        << fCompP.front() << ", " << fCompP.back()
+                                        << "]; set compositionAllowClamp: true to use the nearest row.\n";
+      mf::LogWarning("BeamGen") << "PMean " << p << " outside composition table; clamping to nearest row.";
+      p = std::min(std::max(p, fCompP.front()), fCompP.back());
+    }
+
+    size_t i = 0;
+    while (i+2 < fCompP.size() && p > fCompP[i+1]) ++i;
+    double t = (fCompP.size() == 1) ? 0. : (p - fCompP[i]) / (fCompP[i+1] - fCompP[i]);
+    auto lerp = [&](const std::vector<double>& v) {
+      return (fCompP.size() == 1) ? v[0] : v[i] + t*(v[i+1] - v[i]); };
+    double e = lerp(fCompE), pi = lerp(fCompPi), pk = lerp(fCompPK);
+    double sum = e + pi + pk;
+    if (sum <= 0.) throw cet::exception("BeamGen") << "Composition fractions sum to zero at " << p << " GeV/c\n";
+
+    fFracE  = e/sum;
+    fFracPi = pi/sum;
+    fFracK  = fKaonFracOfPK * pk/sum;
+    fFracP  = (1. - fKaonFracOfPK) * pk/sum;
+    mf::LogInfo("BeamGen") << "Beam composition at " << p << " GeV/c: e+ " << fFracE
+                           << ", pi+ " << fFracPi << ", p " << fFracP << ", K+ " << fFracK;
+  }
+
+  /***************************************************************************/
+
+  int BeamGen::PickMixPID()
+  {
+    double val = fRand->Uniform();
+    int pid;
+    if      (val < fFracE)                   pid = kPositron;
+    else if (val < fFracE + fFracPi)         pid = kPiPlus;
+    else if (val < fFracE + fFracPi + fFracP) pid = kProton;
+    else                                     pid = kKPlus;
+    if (fPmean < 0.) pid *= -1; // charge-conjugate for a negative beam (legacy mix only)
+    return pid;
   }
 
   /***************************************************************************/
@@ -194,11 +298,12 @@ namespace emph {
   {
 	  const int runNum = run.id().run();
 
+
     if (fUseRunHistory) {
       art::ServiceHandle<runhist::RunHistoryService> rhs;
       if (fabs(rhs->RunHist()->BeamMom()) > 0) {
         fPmean = rhs->RunHist()->BeamMom();
-      // ensure that 120 GeV/c particles are always protons.
+     // ensure that 120 GeV/c particles are always protons.
       // Not in Sliced mode: the template already carries the measured beam.
       if (fPhaseSpaceSource != "Sliced" && fabs(fPmean-120.)<5) {
         mf::LogInfo("BeamGen") << "Found " << fPmean << " GeV/c from the runs database.  Overriding beam settings to use Gaussian profiles.";
@@ -212,6 +317,7 @@ namespace emph {
       }
     }
   }
+	  SetComposition(); // after RunHistory may have changed fPmean
 	  GetSlicedHists(runNum);
 
   }
@@ -403,8 +509,12 @@ namespace emph {
     }
    if (fPID == INT_MAX) {
       std::cerr << "ParticleType must be set to \"geantino\", \"proton\", \"kaon\", "
-		<< "\"pion\" or \"electron\"!" << std::endl;
+		<< "\"pion\", \"electron\", \"muon\" or \"mix\"!" << std::endl;
       std::abort();
+    }
+    if (fPID == -1) { // mix: species and mass are chosen per event in produce()
+      std::cout << "PID = mix" << std::endl;
+      return;
     }
     if (fPmean < 0.)
       fPID *= -1.;
@@ -430,7 +540,6 @@ namespace emph {
     else if(fPZDist == "flat" || fPZDist == "uniform") pmag = TMath::Abs(fRand->Uniform(fPmean - fPsigma,fPmean+fPsigma));
     else std::cout << Form("Unrecognized distribution %s, available Gauss or flat/uniform", fPZDist.c_str()) << std::endl; 
     
-     //std::cout << "Using dist " << fPZDist << " beam mag " << pmag << std::endl; 
 
     double pb[3];
     double x = 0., y = 0., pxpz = 0., pypz = 0.;
@@ -499,19 +608,19 @@ namespace emph {
     pb[0] = pxpz*pb[2];
     pb[1] = pypz*pb[2];
 
-    double energy = TMath::Sqrt(pmag*pmag + fMass*fMass);
+    int CPID = fPID;
+    double mass = fMass;
+    if (fPID == -1) { // mix: composition from compositionFile, else legacy 1/3 p/pi+/K+
+      CPID = PickMixPID();
+      mass = TDatabasePDG::Instance()->GetParticle(CPID)->Mass();
+    }
+
+    //std::cout << "Using dist " << fPZDist << " particle " << CPID << " "<< mass << " beam mag " << pmag << std::endl;
+    double energy = TMath::Sqrt(pmag*pmag + mass*mass);
     TLorentzVector mom(pb[0],pb[1],pb[2],energy);
 
     std::unique_ptr<std::vector<simb::MCParticle> > beam(new std::vector<simb::MCParticle>);
 
-    int CPID=0;
-    if(fPID == -1){ // can be changed to use realistic beam compositions
-      double val = fRand->Uniform();
-      if(val < 0.33) CPID = kProton;
-      else if(val > 0.66) CPID = kKPlus;
-      else CPID = kPiPlus;
-      }  
-    else CPID = fPID;
     simb::MCParticle mcp(-1,CPID, "");
  
     /*

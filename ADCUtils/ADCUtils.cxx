@@ -16,12 +16,14 @@ namespace emph{
 namespace adcu{
 
   //----------------------------------------------------------------------
-  ADCUtils::ADCUtils() {
-    // constructor implementation
+  ADCUtils::ADCUtils() :
+    _v1720index(-1), _exptime(0), _hittime(0), _selftimed(false), _anchored(false),
+    _baseline(0), _time(0), _charge(0)
+  {
   }
   //----------------------------------------------------------------------
   
-  ADCUtils::ADCUtils(const emph::rawdata::WaveForm& wvfm, const emph::st::SignalTime& stmap, const int& tlow, const int& thigh, const int& slopeMin)
+  ADCUtils::ADCUtils(const emph::rawdata::WaveForm& wvfm, const emph::st::SignalTime& stmap, const int& tlow, const int& thigh, const int& slopeMin, const int& anchorTime)
   {
     _v1720index = wvfm.Board()*8 + wvfm.Channel();
     _exptime = stmap.SigTime(_v1720index);
@@ -33,7 +35,11 @@ namespace adcu{
     // record with no signal integrates exactly the pedestal it always did.
     int ts = (slopeMin > 0) ? this->CalcTimeSample(wvfm, slopeMin) : -1;
     _selftimed = (ts >= 0);
-    _hittime = _selftimed ? ts : _exptime;
+    // A pulse too small to pass slopeMin is still there: when the caller knows
+    // where the hit is (anchorTime, e.g. from another PMT of the same detector)
+    // integrate there instead of at the map time, which can be stale.
+    _anchored = (!_selftimed && anchorTime >= 0);
+    _hittime = _selftimed ? ts : (_anchored ? anchorTime : _exptime);
 
     _baseline = this->CalcBaseline(wvfm);
     _time = this->CalcTime(wvfm);

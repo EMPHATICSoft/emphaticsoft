@@ -184,6 +184,17 @@ muon8.Ymean: 0.0
 muon8.Ysigma: 0.5
 
 
+# Mixed positive MTest secondary beam: species drawn per event from a
+# momentum-dependent composition table (e+, pi+, p+K), interpolated at |PMean|
+# (from the runs database when UseRunHistory is true).
+# kaonFracOfPK has no default on purpose: set the K+ share of the p+K column in your job.
+# Table covers 6-66 GeV/c; set compositionAllowClamp: true to use the nearest row outside it.
+mix_mtest: @local::standard_beamgen
+mix_mtest.particleType: "mix"
+mix_mtest.UseRunHistory: true
+mix_mtest.compositionFile: "BeamComposition_MTest_pos.txt"
+mix_mtest.compositionAllowClamp: false
+
 geantino: @local::standard_beamgen
 geantino.particleType: "geantino"
 geantino.Xmean: 0.

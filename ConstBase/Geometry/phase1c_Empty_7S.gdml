@@ -902,7 +902,9 @@
 	<quantity name="arich_width" value="365.0" unit="mm"/>
 	<quantity name="arich_height" value="365.0" unit="mm"/>
 
-	<position name="arich_pos" x="-11" y="6" z="arich_shift+0.5*arich_thick" unit="mm" />
+	<!-- x: -5 -> -12.5 (2026-12-07): track-vs-ring x offset +7.5 mm measured on r2408 after the
+	     ARICH channel-map pair-swap fix (single peak, sd ~2 mm); y unchanged (offset 0 +- 2 mm) -->
+	<position name="arich_pos" x="-12.5" y="8" z="arich_shift+0.5*arich_thick" unit="mm" />
 	<quantity name="aerogel_thick0" value="18.9" unit="mm"/>
 	<quantity name="aerogel_thick1" value="20.4" unit="mm"/>
 	<quantity name="aerogel_size" value="93.0" unit="mm"/>
@@ -915,7 +917,28 @@
 	<quantity name="mPMT_size" value="49.3" unit="mm"/>
 	<quantity name="mPMT_gap" value="5.4" unit="mm"/>
 	<quantity name="manode_size" value="6.0" unit="mm"/>
-	<quantity name="mPMT_shift" value="103.0" unit="mm"/>
+	<quantity name="mPMT_shift" value="110.35" unit="mm"/>
+	<!-- Hamamatsu R12700 entrance window: borosilicate, one plate per tube, directly
+	     in front of its 8x8 anodes. A charged particle crossing it radiates Cherenkov
+	     light at ~48.5 deg, above the 41.5 deg glass/vacuum critical angle, so the
+	     light is trapped by TIR and spread over the whole tube; the photocathode on
+	     the back face absorbs part of it at each bounce (ARICHHitAction,
+	     PhotocathodeTIRAbsorption). Data (2026-12): ~10-15 in-time hits confined
+	     to the crossed tube at 3.65-120 GeV, including below-threshold protons.
+	     Thickness: datasheet value, CHECK. -->
+	<quantity name="mPMTwin_thick" value="1.5" unit="mm"/>
+	<!-- metal side wall the R12700 window is sealed to (Kovar-like); sits in the
+	     5.4 mm inter-tube gap and reflects the TIR-trapped window light at the edge -->
+	<quantity name="mPMTwinFrame_thick" value="0.5" unit="mm"/>
+	<position name="mPMTwin0_0_pos" x="(-1+0)*(mPMT_size+mPMT_gap)" y="(-1+0)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin0_1_pos" x="(-1+1)*(mPMT_size+mPMT_gap)" y="(-1+0)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin0_2_pos" x="(-1+2)*(mPMT_size+mPMT_gap)" y="(-1+0)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin1_0_pos" x="(-1+0)*(mPMT_size+mPMT_gap)" y="(-1+1)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin1_1_pos" x="(-1+1)*(mPMT_size+mPMT_gap)" y="(-1+1)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin1_2_pos" x="(-1+2)*(mPMT_size+mPMT_gap)" y="(-1+1)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin2_0_pos" x="(-1+0)*(mPMT_size+mPMT_gap)" y="(-1+2)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin2_1_pos" x="(-1+1)*(mPMT_size+mPMT_gap)" y="(-1+2)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
+	<position name="mPMTwin2_2_pos" x="(-1+2)*(mPMT_size+mPMT_gap)" y="(-1+2)*(mPMT_size+mPMT_gap)" z="mPMT_shift-0.5*mPMTwin_thick" unit="mm" />
 
 	<position name="mPMT0_0_anode0_0_pos" x="(-1+0)*(mPMT_size+mPMT_gap)+(-3.5+0)*manode_size" y="(-1+0)*(mPMT_size+mPMT_gap)+(-3.5+0)*manode_size" z="mPMT_shift+0.5*mPMT_thick" unit="mm" />
 
@@ -2154,8 +2177,8 @@
 	<matrix 
 		name="Air_RINDEX" 
 		coldim="2" 
-		values="1.65*eV 1.00 
-				4.14*eV 1.00"
+		values="1.65*eV 1.00027 
+				4.14*eV 1.00027"
 	/>
 
 
@@ -2174,6 +2197,15 @@
 		values="1.6*eV  1.030
 				  5.0*eV  1.030"
 	/>
+
+	<matrix
+                name="Si02_RINDEX"
+                coldim="2"
+                values="1.6*eV  1.030
+                                  5.0*eV  1.030"
+        />
+
+
 	<!-- ********** Refractive index end ********** -->
 
 
@@ -2430,6 +2462,34 @@ values="202.14067278287462 12.054573032169143
 653.5168195718654 0.14885892182772942"
 />
 
+<!-- R12700 window glass (borosilicate, BK7-like dispersion); transmission cut-off
+     ~300 nm as in the tube's 300-650 nm spectral range -->
+<matrix name="R12700Window_RINDEX" coldim="2"
+   values="1.60*eV 1.5116
+           2.11*eV 1.5168
+           2.48*eV 1.5224
+           3.10*eV 1.5308
+           3.54*eV 1.5392
+           4.13*eV 1.5534
+           5.00*eV 1.5600"/>
+<matrix name="R12700Window_ABSLENGTH" coldim="2"
+   values="1.60*eV 1000.0*mm
+           3.60*eV 1000.0*mm
+           3.90*eV 10.0*mm
+           4.13*eV 1.0*mm
+           4.40*eV 0.05*mm
+           5.00*eV 0.01*mm"/>
+<!-- the anode blocks stand in for the tube's vacuum behind the photocathode:
+     n = 1 gives the window's back face the right glass/vacuum TIR -->
+<!-- window side-wall reflectivity: flat placeholder (Kovar/Fe-Ni-Co ~0.5-0.6 in
+     300-650 nm). TUNING KNOB for the crossed-tube edge excess (30-42 mm from the
+     crossing, data/MC ~1.6-2.0 without the frame). -->
+<matrix name="R12700Frame_REFLECTIVITY" coldim="2"
+   values="1.60*eV 0.55
+           5.00*eV 0.55"/>
+<matrix name="mPMTVacuum_RINDEX" coldim="2"
+   values="1.60*eV 1.0
+           5.00*eV 1.0"/>
 </define>
 <materials>
    
@@ -2603,9 +2663,23 @@ values="202.14067278287462 12.054573032169143
    </material>
    
    <material formula="SiO2" name="SiliconDioxide">
+     <!-- only used by the 576 mPMT anode blocks; n=1 = vacuum behind the photocathode -->
+     <property name="RINDEX" ref="mPMTVacuum_RINDEX"/>
      <D value="4.0"/>
      <fraction n="0.467" ref="Silicon"/>
      <fraction n="0.533" ref="Oxygen"/>
+   </material>
+
+   <!-- borosilicate: 81% SiO2, 13% B2O3, 4% Na2O, 2% Al2O3 by mass -> element fractions -->
+   <material name="R12700_Window">
+     <property name="RINDEX" ref="R12700Window_RINDEX"/>
+     <property name="ABSLENGTH" ref="R12700Window_ABSLENGTH"/>
+     <D value="2.23"/>
+     <fraction n="0.3786" ref="Silicon"/>
+     <fraction n="0.5407" ref="Oxygen"/>
+     <fraction n="0.0404" ref="Boron"/>
+     <fraction n="0.0297" ref="Sodium"/>
+     <fraction n="0.0106" ref="Aluminum"/>
    </material>
  
 	<material formula="ch2" name="CH2">
@@ -2748,6 +2822,20 @@ values="202.14067278287462 12.054573032169143
 	 <!-- BELOW IS FOR ARICH -->
 
 	 <box name="arich_box" x="arich_width" y="arich_height" z="arich_thick" />
+	 <box name="mPMTwin_box" x="mPMT_size" y="mPMT_size" z="mPMTwin_thick" />
+	 <box name="mPMTwinFrame_outer" x="mPMT_size+2*mPMTwinFrame_thick" y="mPMT_size+2*mPMTwinFrame_thick" z="mPMTwin_thick" />
+	 <subtraction name="mPMTwinFrame_box">
+	   <first ref="mPMTwinFrame_outer"/>
+	   <second ref="mPMTwin_box"/>
+	 </subtraction>
+	 <!-- ground dielectric_metal with no SPECULARLOBE/SPIKE/BACKSCATTER constants = Lambertian
+	      reflection: scatters TIR-trapped window light into the escape cone near the edge.
+	      (polished was tested 2026-12-07: it only removes light, edge got darker; polished R0.95 +
+	      TIR 0.02 raised the whole tube 2x too high. The data "edge rise" is a fixed hot spot in the
+	      centre MaPMT, not a frame effect, so ground R0.55 is kept as the better tune) -->
+	 <opticalsurface name="R12700Frame_surf" model="unified" finish="ground" type="dielectric_metal" value="1.0">
+	   <property name="REFLECTIVITY" ref="R12700Frame_REFLECTIVITY"/>
+	 </opticalsurface>
 
 	 <box name="aerogel_box0" x="aerogel_size" y="aerogel_size" z="aerogel_thick0" />
 	 <box name="aerogel_box1" x="aerogel_size" y="aerogel_size" z="aerogel_thick1" />
@@ -68154,6 +68242,15 @@ values="202.14067278287462 12.054573032169143
 
   <!-- BELOW IS FOR ARICH -->
 
+  <volume name="mPMTwin_vol">
+	 <materialref ref="R12700_Window"/>
+	 <solidref ref="mPMTwin_box"/>
+  </volume>
+  <volume name="mPMTwinFrame_vol">
+	 <materialref ref="IronShell"/>
+	 <solidref ref="mPMTwinFrame_box"/>
+  </volume>
+
   <volume name="arich_vol">
 	 <materialref ref="Air"/>
 	 <solidref ref="arich_box"/>
@@ -70469,6 +70566,79 @@ values="202.14067278287462 12.054573032169143
 	 	<volumeref ref="mPMT_vol2_2_anode7_7"/>
 	 	<positionref ref="mPMT2_2_anode7_7_pos"/>
 	</physvol>
+	<!-- R12700 entrance windows (see mPMTwin_thick) -->
+	 <physvol name="mPMTwin_phys0_0">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin0_0_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys0_1">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin0_1_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys0_2">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin0_2_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys1_0">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin1_0_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys1_1">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin1_1_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys1_2">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin1_2_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys2_0">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin2_0_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys2_1">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin2_1_pos"/>
+	</physvol>
+	 <physvol name="mPMTwin_phys2_2">
+	 	<volumeref ref="mPMTwin_vol"/>
+	 	<positionref ref="mPMTwin2_2_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys0_0">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin0_0_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys0_1">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin0_1_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys0_2">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin0_2_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys1_0">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin1_0_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys1_1">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin1_1_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys1_2">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin1_2_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys2_0">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin2_0_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys2_1">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin2_1_pos"/>
+	</physvol>
+	 <physvol name="mPMTwinFrame_phys2_2">
+	 	<volumeref ref="mPMTwinFrame_vol"/>
+	 	<positionref ref="mPMTwin2_2_pos"/>
+	</physvol>
 
 	  <physvol name="PMTplate_phys">
 		 <volumeref ref="PMTplate_vol"/>
@@ -70669,6 +70839,10 @@ values="202.14067278287462 12.054573032169143
 
 
   </volume>
+
+  <skinsurface name="R12700Frame_skin" surfaceproperty="R12700Frame_surf">
+	 <volumeref ref="mPMTwinFrame_vol"/>
+  </skinsurface>
 
   </structure>
 

@@ -23,7 +23,7 @@ standard_arichreco:
   Trigger_window: 5				#ns
   PD_FillFactor: 1			
 
-  UseRingNN:   true
+  UseRingNN:   true 
   RingNNMinP:  0.5     # hits with P below this are dropped; 0 = pure weighting
 }
 

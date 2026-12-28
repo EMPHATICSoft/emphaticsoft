@@ -100,7 +100,7 @@ void drawLLCanvas(std::vector<TH2D*>& mc, TGraph* data, const char* pdf)
     mc[i]->Draw("colz");
     data->Draw("P same");
   }
-  c->SaveAs(pdf);
+  //c->SaveAs(pdf);
   delete c;
 }
 
@@ -131,7 +131,7 @@ void drawSeparationSlice(std::vector<TH2D*>& mc, double plo, double phi,
   proj[1]->Draw("hist same");
   proj[2]->Draw("hist same");
   leg->Draw("same");
-  c->SaveAs(pdf);
+ // c->SaveAs(pdf);
   delete c;
 }
 
@@ -151,7 +151,7 @@ TH2D* drawConfusion(const char* name, const float mtx[3][3], const char* pdf)
   }
   h->SetStats(0);
   h->Draw("text colz");
-  c->SaveAs(pdf);
+ // c->SaveAs(pdf);
   delete c;
   return h;
 }
@@ -221,7 +221,7 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
  
   int pdg; int pdg_arich; int pdg_trgt; int nd; int event; 
   bool crossed_arich; double p_beam, p_trgt;
-  double r;
+  double r; double vertexX; double vertexY; double vertexZ;
   double p;
   double theta;
   bool used_track;
@@ -240,6 +240,9 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
   tree->Branch("pdg_arich",&pdg_arich);
   tree->Branch("radii",&r);
   tree->Branch("p",&p);
+  tree->Branch("vertexX",&vertexX);
+  tree->Branch("vertexY",&vertexY);
+  tree->Branch("vertexZ",&vertexZ);
   tree->Branch("theta",&theta);
   tree->Branch("n_dau",&nd);
   tree->Branch("used_track",&used_track);
@@ -274,7 +277,19 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
   // ==========================================================================
   double total_recotracks =  0;
   double total_recorings = 0;
-  
+
+  // Electron cut-flow (MC only). Stage i = events with |beam PDG| == 11 that
+  // survived gate i. eLabel* count rows whose truth label (pdg_arich) is +-11,
+  // i.e. what actually reaches hnhits_mc_elect.
+  enum { eAll, eVtx, eOneSec, eRing, eLL, eTruth, eFilled, eNStage };
+  const char* eStageName[eNStage] = {
+    "all events (|beam pdg|==11)", "nvtx > 0", "nsectrk == 1", "nrings >= 1",
+    "scoresLL.size() >= 3", "sectrk.truth.size() == 1", "row filled (tree->Fill)" };
+  long eCount[eNStage] = {0};
+  long eLabelFilled = 0;      // filled rows with |pdg_arich| == 11
+  long eLabelOtherFilled = 0; // filled rows: beam is e but pdg_arich != +-11
+  std::map<int,long> beamPdgAll; // beam PDG census, before any cut
+
   for (Long64_t i = 0; i < chain.GetEntries(); ++i)
   {
     if(i%1000 ==0) std::cout << "Event " << i << std::endl;
@@ -282,6 +297,9 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
 
     event = i;
     bool isMC = rec->hdr.ismc;
+    const bool isE = isMC && std::abs(rec->truth.beam.fpdgCode) == 11;
+    if (isMC) beamPdgAll[rec->truth.beam.fpdgCode]++;
+    if (isE) eCount[eAll]++;
 
     // track-segment and vertex multiplicities
     hNTrkSeg->Fill(int(rec->sgmnts.seg.size()));
@@ -299,11 +317,21 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
       nsectrk  = int(rec->vtxs.vtx[0].sectrk.size());
       nbeamtrk = 1;
       hVertexZ->Fill(rec->vtxs.vtx[0].pos.Z());
-     //std::cout << "vertex z loc " << rec->vtxs.vtx[0].pos.Z() << std::endl;
+
+      vertexX = rec->vtxs.vtx[0].pos.X();
+      vertexY = rec->vtxs.vtx[0].pos.Y();
+      vertexZ = rec->vtxs.vtx[0].pos.Z();
+
+ 
+	 //std::cout << "vertex z loc " << rec->vtxs.vtx[0].pos.Z() << std::endl;
       hVertexXY->Fill(rec->vtxs.vtx[0].pos.X(), rec->vtxs.vtx[0].pos.Y());
     }
     hNSecTrk->Fill(nsectrk);
     hNBeamTrk->Fill(nbeamtrk);
+
+    if (isE && nvtx > 0) eCount[eVtx]++;
+    if (isE && nsectrk == 1) eCount[eOneSec]++;
+    if (isE && nsectrk == 1 && nrings >= 1) eCount[eRing]++;
 
     // select clean single-secondary-track events
     if (nsectrk != 1 || nrings < 1) continue;
@@ -327,6 +355,7 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
 
       std::vector<double> LLs = sectrk.arich.scoresLL;
       if (LLs.size() < 3) continue;
+      if (isE) eCount[eLL]++;
       double pz = sectrk.mom.Z();
       auto ring = rec->ring.arich[0];
 
@@ -335,18 +364,10 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
 	used_track = rec->ring.arich[0].used_track;
 	hrring->Fill(rec->ring.arich[0].radius);
 
-	std::cout << rec->vtxs.vtx[0].beamtrk.sgmnts.size() << std::endl;
-	auto& bseg = rec->vtxs.vtx[0].beamtrk.sgmnt[0];   // mom is filled for segments
-/*	
-	TVector3 pb(bseg.mom.X(), bseg.mom.Y(), bseg.mom.Z());
-	pb.Print();
-	TVector3 ps(sectrk.momTrgt.X(), sectrk.momTrgt.Y(), sectrk.momTrgt.Z());
-	ps.Print();
-	if (pb.Mag2() <= 0 || ps.Mag2() <= 0) continue;
-	theta = TMath::ATan2(pb.Cross(ps).Mag(), pb.Dot(ps));  
-*/
+	theta = TMath::ACos(sectrk.momTrgt.Unit().Dot(rec->vtxs.vtx[0].beamtrk.momTrgt.Unit()));
 	if(isMC) {
 	if(sectrk.truth.size() != 1)continue;
+	if (isE) eCount[eTruth]++;
 	hPzRes->Fill(sectrk.truth[0].mom.Z(), pz);
 	double bias = (sectrk.truth[0].mom.Z() - pz)/sectrk.truth[0].mom.Z();
         hPzRes_bias->Fill(bias);
@@ -414,11 +435,13 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
        //std::cout << "LL(argmin) PDG PICKED " << pdg_pos[argmin] << std::endl;
 
       // ---- fill MC vs data ----
+      int track_id = 0;
       if (isMC) {
 	pdg = rec->truth.beam.fpdgCode;
 	if(rec->truth.beam.CrossedArich()){
 	pdg_arich   = rec->truth.beam.fpdgCode;
 	process     =	rec->truth.beam.Process();
+	track_id = rec->truth.beam.ftrackId;
 	}
 	else{ 
  	 nd = rec->truth.beam.daughters.size();
@@ -427,6 +450,8 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
 	    if(!rec->truth.beam.daughters[n].CrossedArich())continue;
  	    pdg_arich = rec->truth.beam.daughters[n].fpdgCode;
 	    process =  rec->truth.beam.daughters[n].Process();
+	    track_id = rec->truth.beam.daughters[n].ftrackId;
+
 	   }
 	 }
 	}
@@ -438,7 +463,7 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
         if      (track_pdg == 211)  truth_index = 0;
         else if (track_pdg == 321)  truth_index = 1;
         else if (track_pdg == 2212) truth_index = 2;
-         //std::cout << "PDG " << track_pdg << " true P " << sectrk.truth[0].mom.Z() << std::endl;
+         std::cout << "PDG " << track_pdg << " process " << process << " track id " << track_id << " true P " << sectrk.truth[0].mom.Z() << std::endl;
 
         if (truth_index >= 0) {
           if (argmax >= 0) selected_signal_ML[truth_index][argmax]++;
@@ -480,8 +505,26 @@ void caf_arichinfo(std::vector<const char *> files, std::string name_out)
       // Fill INSIDE the track loop: the `continue`s above must skip the row
       // entirely. Filling outside wrote a duplicate of the last good event
       // every time one of them fired.
+      if (isE) {
+        eCount[eFilled]++;
+        if (std::abs(pdg_arich) == 11) eLabelFilled++; else eLabelOtherFilled++;
+      }
       tree->Fill();
     }
+  }
+ 
+  // ---- electron cut-flow summary (MC) ----
+  if (!beamPdgAll.empty()) {
+    std::cout << "\n==== Beam PDG census (MC, before any cut) ====" << std::endl;
+    for (auto& kv : beamPdgAll)
+      std::cout << Form("  pdg %6d : %ld", kv.first, kv.second) << std::endl;
+    std::cout << "==== Electron cut-flow (|beam pdg|==11) ====" << std::endl;
+    for (int s = 0; s < eNStage; ++s)
+      std::cout << Form("  %-30s %8ld  (%5.1f%% of all)", eStageName[s], eCount[s],
+                        eCount[eAll] ? 100.*eCount[s]/eCount[eAll] : 0.) << std::endl;
+    std::cout << Form("  filled rows labelled pdg_arich=+-11 : %ld", eLabelFilled) << std::endl;
+    std::cout << Form("  filled rows labelled otherwise      : %ld", eLabelOtherFilled) << std::endl;
+    std::cout << "=============================================\n" << std::endl;
   }
  
   //std::cout << "eff reco tracks " << total_recotracks/chain.GetEntries() << std::endl;
