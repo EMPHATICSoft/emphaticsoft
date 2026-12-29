@@ -127,28 +127,22 @@ void AnaRobertData2(std::string sim, std::string data)
   int nsigsel = 0;
   int nsimsel = 0;
   int ndatasel = 0;
-  int dontcare = 0;
   int notsel = 0;
-  int notselyessig = 0;
-  int notselyessig_nodownstreamspacepoints = 0;
-  int notselyessig_nodownstreamspacepointsreg2 = 0;
-  int nsys_none_reg2and3 = 0;
-  int notselyessig_toomany = 0;
-  int notselyessig_toomany_reg2 = 0;
-  int nsys_toomany_reg2and3 = 0;
-  int notselyessig_electron = 0;
-  int photonevent = 0;
-  int electronevent = 0;
-  int other = 0;
+  int nsys = 0; // NSYS = Not Selected, Yes Signal 
+  int nsys_noSPRegion2 = 0;
+  int nsys_noSPRegion3 = 0;
+  int nsys_tooManyRegion2 = 0;
+  int nsys_tooManyRegion3 = 0;
+  int nsys_tooManyRegion2And3 = 0;
+  int nsys_electron = 0;
   int notEnough = 0;
   int justEnough = 0;
-  int e_found=0;
-  int toomanyclust = 0;
-
-  int extra=0;
+  int electronHit=0;
+  int extraTrueHit=0;
   int zeroHitsCount=0;
   int multipleHitsCount=0;
   int exactlyOneHitCount=0;
+
   std::map<std::pair<int, int>, int> clustMap;
 
   caf::StandardRecord* rec = 0;
@@ -431,28 +425,29 @@ void AnaRobertData2(std::string sim, std::string data)
     if (IsSig(rec->truth,rec->sgmnts.seg)){
       notsel++;
       if (!IsSel(rec->vtxs.vtx, true)){
-        int ds = 0;
-        int reg2 = 0;
-        std::set<int> uniqueStations;
-        std::set<int> uniqueStationsReg2;
+        nsys++;
+
+        int region2 = 0;
+	int region3 = 0;
+        std::set<int> uniqueStationsRegion2;
+        std::set<int> uniqueStationsRegion3;
         for (auto s : rec->spcpts.sp){
           hSpacePointsPerRegionNotSel->Fill(s.station);
           if (s.station == 4) hBeamProfileXYNotSel4->Fill(s.x[0],s.x[1]);
           if (s.station == 5) hBeamProfileXYNotSel5->Fill(s.x[0],s.x[1]);
           if (s.station >=2 && s.station<=4){
-	    reg2++;
-	    uniqueStationsReg2.insert(s.station); 
+	    region2++;
+	    uniqueStationsRegion2.insert(s.station); 
           }
  	  if (s.station >= 5){
-	    ds++;
-            uniqueStations.insert(s.station);
+	    region3++;
+            uniqueStationsRegion3.insert(s.station);
           }
         }
-        int unique = uniqueStations.size();
-        int uniqueReg2 = uniqueStationsReg2.size();
+        int uniqueRegion2 = uniqueStationsRegion2.size();
+        int uniqueRegion3 = uniqueStationsRegion3.size();
 
-        bool none23=false;
-        bool toomany23=false;
+        bool noneRegion2And3=false;
 
         int stationHits[8] = {0};
         for (auto s : rec->spcpts.sp){
@@ -471,21 +466,10 @@ void AnaRobertData2(std::string sim, std::string data)
           if (stationHits[station] != 1)
             exactlyOneInEveryStation = false;
         }
-        if (!hasAnyHit){
-          int nclust=0;
-          for (auto c : rec->cluster.clust){
-	    nclust++;
-          }
-          if (nclust > 25) toomanyclust++;
-          std::cout<<"Number of clusters: "<<nclust<<std::endl;
-        }
         if (hasMultipleHits)
           multipleHitsCount++;
         if (exactlyOneInEveryStation)
           exactlyOneHitCount++;
-        if (hasAnyHit && !hasMultipleHits){
-          other++;
-        }
 
         bool group01 = stationHits[0] >= 1 && stationHits[1] >= 1;
         int group234 = 0;
@@ -505,88 +489,76 @@ void AnaRobertData2(std::string sim, std::string data)
         }
 
         bool passesRequirements = group01 && group234 >= 2 && group567 >= 2 && noMultiples;
-        bool passbutmult = group01 && group234 >= 2 && group567 >= 2;
+        bool passesButMult = group01 && group234 >= 2 && group567 >= 2;
 
         if (!hasAnyHit) zeroHitsCount++;
         if (passesRequirements) justEnough++;
-        else if (passbutmult){
+        else if (passButMult){
           bool e=false;
           for (size_t j=0; j<rec->truth.truehits.truehits.size(); ++j) {
             caf::SRTrueSSDHits& h = rec->truth.truehits.truehits[j];
             if (h.pid == 11) e=true;
           }
-          if (e) e_found++;
-          extra++;
+          if (e) electronHit++;
+          extraTrueHit++;
         }
         else notEnough++;
        
-        if (reg2 == 0) notselyessig_nodownstreamspacepointsreg2++;
-        if (reg2 == 0 || ds == 0){ none23=true; nsys_none_reg2and3++;}
+        if (region2 == 0) nsys_noSPRegion2++;
 
-        if (reg2 > uniqueReg2) notselyessig_toomany_reg2++;
-        if (ds > unique) notselyessig_toomany++;
-        if (reg2 > uniqueReg2 || ds > unique){ toomany23=true; nsys_toomany_reg2and3++;}
+        if (region2 > uniqueRegion2) nsys_tooManyRegion2++;
+        if (region3 > uniqueRegion3) nsys_tooManyRegion3++;
+        if (region2 > uniqueRegion2 || region3 > uniqueRegion3){ nsys_tooManyRegion2And3++;}
 
-        if (ds == 0) notselyessig_nodownstreamspacepoints++;
-        if (ds != 0 && ds <= unique){
+        if (region3 == 0) nsys_noSPRegion3++;
+        if (region3 != 0 && region3 <= uniqueRegion3){
           int epresent = 0;
           for (size_t j=0; j<rec->truth.truehits.truehits.size(); ++j) {
             caf::SRTrueSSDHits& h = rec->truth.truehits.truehits[j];
 	    if (h.station >= 5 && h.pid == -11) epresent++; 
 	  }
-	  if (epresent > 0) notselyessig_electron++;
+	  if (epresent > 0) nsys_electron++;
         } 
+      }
+    }
 
-        int cphoton = 0;
-        int celectron = 0;
-        for (size_t j=0; j<rec->truth.truehits.truehits.size(); ++j) {
-          caf::SRTrueSSDHits& h = rec->truth.truehits.truehits[j];
-	  if (h.station >= 5 && h.pid == 22) cphoton++;
-	  if (h.station >= 5 && std::abs(h.pid) == 11) celectron++; 
-       }
-       notselyessig++;
-       if (cphoton > 5) photonevent++;
-       if (celectron > 0) electronevent++;
-     }
-   }
-
-   std::vector<caf::SRTrackSegment> tsvcut;
-   if (nts1 == 1){
-     for (auto t : rec->sgmnts.seg){
-       if (t.region == rb::Region::kRegion1){
-         tsvcut.push_back(t);
-       }
-     }
-   }
-   if (makets2){
-     for (auto t : rec->sgmnts.seg){
-       if (t.region == rb::Region::kRegion2){
-         bool shortTrackSeg = true;
-         if (nts2 == 1) tsvcut.push_back(t); // Only one combination
-         else{
-           if (t.pointB.Z() > 700) shortTrackSeg = false;
-           if (shortTrackSeg) tsvcut.push_back(t);
-         }
-       }
-     }
-   }
-   if (makets3){
-     for (auto t : rec->sgmnts.seg){
-       if (t.region == rb::Region::kRegion3){
-         if (nts3 == 1) tsvcut.push_back(t); // Only one combination
-           else{
-             if (t.nspacepoints == 3) tsvcut.push_back(t);
-           }
-         }
-       }
-     }
-     for (auto t : tsvcut){
-       if (t.region == rb::Region::kRegion1){
-         double tz = (-10. - t.pointA.Z()) / (t.pointB.Z() - t.pointA.Z());
-         double xe = t.pointA.X() + tz*(t.pointB.X() - t.pointA.X());
-         double ye = t.pointA.Y() + tz*(t.pointB.Y() - t.pointA.Y());
-         hRecoTS1XY->Fill(xe,ye);
-       }
+    std::vector<caf::SRTrackSegment> tsvcut;
+    if (nts1 == 1){
+      for (auto t : rec->sgmnts.seg){
+        if (t.region == rb::Region::kRegion1){
+          tsvcut.push_back(t);
+        }
+      }
+    }
+    if (makets2){
+      for (auto t : rec->sgmnts.seg){
+        if (t.region == rb::Region::kRegion2){
+          bool shortTrackSeg = true;
+          if (nts2 == 1) tsvcut.push_back(t); // Only one combination
+          else{
+            if (t.pointB.Z() > 700) shortTrackSeg = false;
+            if (shortTrackSeg) tsvcut.push_back(t);
+          }
+        }
+      }
+    }
+    if (makets3){
+      for (auto t : rec->sgmnts.seg){
+        if (t.region == rb::Region::kRegion3){
+          if (nts3 == 1) tsvcut.push_back(t); // Only one combination
+          else{
+            if (t.nspacepoints == 3) tsvcut.push_back(t);
+          }
+        }
+      }
+    }
+    for (auto t : tsvcut){
+      if (t.region == rb::Region::kRegion1){
+        double tz = (-10. - t.pointA.Z()) / (t.pointB.Z() - t.pointA.Z());
+        double xe = t.pointA.X() + tz*(t.pointB.X() - t.pointA.X());
+        double ye = t.pointA.Y() + tz*(t.pointB.Y() - t.pointA.Y());
+        hRecoTS1XY->Fill(xe,ye);
+      }
       // For 2, extrapolate to (4,1) roughly at 849
       // For 3, extrapolate to (5,0) roughly at 1142
       if (t.region == rb::Region::kRegion2){
@@ -696,7 +668,7 @@ void AnaRobertData2(std::string sim, std::string data)
       hVertexData->Fill(vtx_z);
 
     } //IsSel Data
- } // Data entries
+  } // Data entries
 
   TFile* caf_out = new TFile("ana.root","RECREATE");
 
@@ -1133,40 +1105,24 @@ void AnaRobertData2(std::string sim, std::string data)
   std::cout<<"Nsel = "<<nsimsel<<std::endl;
   std::cout<<"Ndatasel = "<<ndatasel<<std::endl;
 
-  std::cout<<"Not sel, yes sig, event with >5 photons downstream: "<<photonevent<<std::endl;
-  std::cout<<"Not sel, yes sig, event with electrons downstream: "<<electronevent<<std::endl;
-
   std::cout<<"Not sel = "<<notsel<<std::endl;
-  std::cout<<"Not sel yes sig = "<<notselyessig<<std::endl;
-  std::cout<<"Not sel yes sig no downstream space points= "<<notselyessig_nodownstreamspacepoints<<std::endl;
-  std::cout<<"Not sel yes sig no region 2 space points= "<<notselyessig_nodownstreamspacepointsreg2<<std::endl;
-  std::cout<<"Not sel yes sig no space points regions 2 and 3 = "<<nsys_none_reg2and3<<std::endl;
+  std::cout<<"Not sel yes sig (NSYS) = "<<nsys<<std::endl;
+  std::cout<<"NSYS: no space points in region 2 = "<<nsys_noSPRegion2<<std::endl;
+  std::cout<<"NSYS: no space points in region 3 = "<<nsys_noSPRegion3<<std::endl;
+  std::cout<<"NSYS: too many space points in region 2 = "<<nsys_tooManyRegion2<<std::endl;
+  std::cout<<"NSYS: too many space points in region 3 = "<<nsys_tooManyRegion3<<std::endl;
+  std::cout<<"NSYS: too many space points in regions 2 and 3 = "<<nsys_tooManyRegion2And3<<std::endl;
+  std::cout<<"NSYS: electrons in truth in region 3 = "<<nsys_electron<<std::endl;
+  std::cout<<"NSYS with zero hits = " << zeroHitsCount << std::endl;
+  std::cout<<"NSYS with multiple hits in any station = " << multipleHitsCount << std::endl;
 
-  std::cout<<"Not sel yes sig too many space points (region 3) = "<<notselyessig_toomany<<std::endl;
-  std::cout<<"Not sel yes sig too many space points (region 2) = "<<notselyessig_toomany_reg2<<std::endl;
-  std::cout<<"Not sel yes sig too many space points regions 2 and 3 = "<<nsys_toomany_reg2and3<<std::endl;
+  std::cout<<"Exactly one hit in every station = " << exactlyOneHitCount << std::endl;
+  std::cout<<"Not enough hits = " << notEnough << std::endl;
+  std::cout<<"Just enough hits = " << justEnough << std::endl;
+  std::cout<<"Multiple hits in truth = " << extraTrueHit << std::endl;
+  std::cout<<"Electrons found in truth = "<< electronHit <<std::endl;
 
-  std::cout<<"Not sel yes sig too many clusters = "<<toomanyclust<<std::endl;
-
-  std::cout<<"Other = "<<other<<std::endl;
-
-  std::cout << "NSYS with zero hits: " << zeroHitsCount << std::endl;
-
-  std::cout << "NSYS with multiple hits in any station: " << multipleHitsCount << std::endl;
-
-  std::cout << "Exactly one hit in every station: " << exactlyOneHitCount << std::endl;
-
-  std::cout << "Not enough hits: " << notEnough << std::endl;
- 
-  std::cout << "Multiple hits: " << extra << std::endl;
-
-  std::cout << "Just enough hits: " << justEnough << std::endl;
-
-  std::cout<< "Electrons found in truth"<<e_found<<std::endl;
-
-  std::cout<<"Not sel yes sig electrons in truth = "<<notselyessig_electron<<std::endl;
-
-  std::cout<<"POT for data: "<<potd<<std::endl;
+  std::cout<<"POT (data) = "<<potd<<std::endl;
   std::cout<<"POT (sim) = "<<pot<<std::endl;
 
   caf_out->Close();
