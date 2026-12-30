@@ -146,16 +146,16 @@ piplusP31.Ysigma: 2.5
 piminusM8: @local::standard_beamgen
 piminusM8.particleType: "pion"
 piminusM8.PMean: -8.
-piminusM8.XMean: 20. 
-piminusM8.YMean: 0. 
+piminusM8.Xmean: 0.
+piminusM8.Ymean: 0.
 piminusM8.Xsigma: 0.5 
 piminusM8.Ysigma: 0.5 
 
 piplusP4: @local::standard_beamgen
 piplusP4.particleType: "pion"
 piplusP4.PMean: 4.
-piplusP4.XMean: 0. 
-piplusP4.YMean: 0. 
+piplusP4.Xmean: 0.
+piplusP4.Ymean: 0.
 piplusP4.Xsigma: 5. 
 piplusP4.Ysigma: 5. 
 
