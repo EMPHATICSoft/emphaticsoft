@@ -3,6 +3,7 @@
 #include "SSDDigitizer.fcl"
 #include "ARICHDigitizer.fcl"
 #include "RelabelRawDigitModules.fcl"
+#include "SSDEfficiency.fcl"
 #include "MakeArichCluster.fcl"
 
 process_name: GetDataML
@@ -11,6 +12,7 @@ services:
 {
   TFileService: { fileName: "%ifb.dataML.root" closeFileFast: false }
   @table::standard_services
+  SSDEfficiencyService: @local::data_ssdefficiency
 }
 
 source:

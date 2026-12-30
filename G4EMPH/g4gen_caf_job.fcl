@@ -26,6 +26,7 @@
 #include "SSDDigitizer.fcl"
 #include "ARICHDigitizer.fcl"
 #include "RelabelRawDigitModules.fcl"
+#include "SSDEfficiency.fcl"
 
 # ---- reco + CAF ----
 #include "CAFMaker.fcl"
@@ -47,6 +48,7 @@ process_name: MCFull
 services:
 {
   @table::sim_services
+  SSDEfficiencyService: @local::data_ssdefficiency
 
   # TFileService holds the CAF tree + all monitoring histos. EmptyEvent has no
   # input file, so %ifb is empty -- give it an explicit name (override per job
