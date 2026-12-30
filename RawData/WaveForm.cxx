@@ -40,7 +40,7 @@ namespace rawdata{
   //--------------------------------------------------
   uint16_t WaveForm::ADC(size_t i) const
   {
-    if(i > fADC.size()){
+    if(i >= fADC.size()){
       std::cerr << "WaveForm::ADC(" << i << ") out of range!" << std::endl;
       return 0;
     }

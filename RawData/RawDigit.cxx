@@ -40,8 +40,9 @@ namespace rawdata{
   //--------------------------------------------------
   int16_t RawDigit::ADC(uint32_t i) const
   {
-    if(i > fADC.size()){
-      printf("RawDigit::ADC(%d) out of range!\n", i);
+    if(i >= fADC.size()){
+      printf("RawDigit::ADC(%u) out of range!\n", i);
+      return 0;
     }
     return fADC[i];
   }
